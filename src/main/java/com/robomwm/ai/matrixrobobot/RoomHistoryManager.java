@@ -39,6 +39,7 @@ public class RoomHistoryManager {
     private final ObjectMapper mapper;
     private final String homeserverUrl;
     private final String accessToken;
+    private MatrixImageCache imageCache;
 
     public static class ChatLogsResult {
         public List<String> logs;
@@ -133,6 +134,21 @@ public class RoomHistoryManager {
         this.mapper = mapper;
         this.homeserverUrl = homeserverUrl;
         this.accessToken = accessToken;
+    }
+
+    public void setImageCache(MatrixImageCache imageCache) {
+        this.imageCache = imageCache;
+    }
+
+    String formatImagePlaceholder(String roomId, String eventId, String imageUrl, String caption) {
+        if (imageCache != null) {
+            String placeholder = imageCache.placeholder(roomId, eventId, imageUrl);
+            if (caption != null && !caption.isBlank() && !caption.equals(placeholder)) {
+                return placeholder + " " + caption;
+            }
+            return placeholder;
+        }
+        return caption == null ? "" : caption;
     }
 
     private static ZoneId normalizeZoneId(ZoneId zoneId) {
@@ -487,20 +503,17 @@ public class RoomHistoryManager {
                     String sender = ev.path("sender").asText(null);
                     String msgtype = ev.path("content").path("msgtype").asText(null);
                     if (body != null && sender != null) {
+                        String imageUrl = "m.image".equals(msgtype) ? ev.path("content").path("url").asText(null) : null;
+                        if (collectImages && imageUrl != null && !imageUrl.isEmpty()) {
+                            body = formatImagePlaceholder(roomId, eventId, imageUrl, body);
+                            imageUrls.add(imageUrl);
+                            imageCaptions.add(body);
+                            imageEventIds.add(eventId);
+                        }
                         rawLines.add(new RawLogLine(originServerTs, sender, body, eventId));
 
                         if (firstEventId == null)
                             firstEventId = eventId;
-
-                        // Collect image URLs if enabled
-                        if (collectImages && "m.image".equals(msgtype)) {
-                            String imageUrl = ev.path("content").path("url").asText(null);
-                            if (imageUrl != null && !imageUrl.isEmpty()) {
-                                imageUrls.add(imageUrl);
-                                imageCaptions.add(body);
-                                imageEventIds.add(eventId);
-                            }
-                        }
 
                         if (maxMessages > 0 && rawLines.size() >= maxMessages) {
                             stop = true;
@@ -654,19 +667,16 @@ public class RoomHistoryManager {
                     String msgtype = ev.path("content").path("msgtype").asText(null);
 
                     if (body != null && sender != null) {
+                        String imageUrl = "m.image".equals(msgtype) ? ev.path("content").path("url").asText(null) : null;
+                        if (collectImages && imageUrl != null && !imageUrl.isEmpty()) {
+                            body = formatImagePlaceholder(roomId, eventId, imageUrl, body);
+                            imageUrls.add(imageUrl);
+                            imageCaptions.add(body); // body is the caption/filename
+                            imageEventIds.add(eventId);
+                        }
                         rawLines.add(new RawLogLine(originServerTs, sender, body, eventId));
 
                         firstEventId = eventId;
-
-                        // Collect image URLs if enabled
-                        if (collectImages && "m.image".equals(msgtype)) {
-                            String imageUrl = ev.path("content").path("url").asText(null);
-                            if (imageUrl != null && !imageUrl.isEmpty()) {
-                                imageUrls.add(imageUrl);
-                                imageCaptions.add(body); // body is the caption/filename
-                                imageEventIds.add(eventId);
-                            }
-                        }
 
                         // Check if we've reached the requested message count
                         if (maxMessages > 0 && rawLines.size() >= maxMessages) {
@@ -1060,16 +1070,16 @@ public class RoomHistoryManager {
                         long originServerTs = ev.path("origin_server_ts").asLong(0);
 
                         if (body != null && sender != null) {
+                            String msgtype = ev.path("content").path("msgtype").asText(null);
+                            String imageUrl = "m.image".equals(msgtype) ? ev.path("content").path("url").asText(null) : null;
+                            if (collectImages && imageUrl != null && !imageUrl.isEmpty()) {
+                                body = formatImagePlaceholder(roomId, eventId, imageUrl, body);
+                                imageUrls.add(imageUrl);
+                                imageCaptions.add(body);
+                                imageEventIds.add(eventId);
+                            }
                             rawLines.add(new RawLogLine(originServerTs, sender, body, eventId));
                             firstEventId = eventId;
-                            if (collectImages && "m.image".equals(ev.path("content").path("msgtype").asText(null))) {
-                                String imageUrl = ev.path("content").path("url").asText(null);
-                                if (imageUrl != null && !imageUrl.isEmpty()) {
-                                    imageUrls.add(imageUrl);
-                                    imageCaptions.add(body);
-                                    imageEventIds.add(eventId);
-                                }
-                            }
                         }
                     }
                 }

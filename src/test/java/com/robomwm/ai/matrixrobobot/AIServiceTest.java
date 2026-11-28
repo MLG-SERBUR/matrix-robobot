@@ -26,17 +26,13 @@ class AIServiceTest {
     }
 
     @Test
-    void paseoImageCollectionRequiresAHistoryBoundAndActualImages() {
+    void paseoImageCollectionRequiresAHistoryBound() {
         assertFalse(AIService.shouldCollectImagesForBoundedHistory(-1, -1, null, null));
         assertTrue(AIService.shouldCollectImagesForBoundedHistory(24, -1, null, null));
         assertTrue(AIService.shouldCollectImagesForBoundedHistory(-1, 25, null, null));
         assertTrue(AIService.shouldCollectImagesForBoundedHistory(-1, -1, "$start", null));
         assertTrue(AIService.shouldCollectImagesForUnreadSummary(AIService.Prompts.TLDR_PREFIX));
         assertFalse(AIService.shouldCollectImagesForUnreadSummary(AIService.Prompts.SUMMARY_PREFIX));
-        assertFalse(AIService.shouldUsePaseoForImages(false, List.of("mxc://server/image")));
-        assertFalse(AIService.shouldUsePaseoForImages(true, null));
-        assertFalse(AIService.shouldUsePaseoForImages(true, List.of()));
-        assertTrue(AIService.shouldUsePaseoForImages(true, List.of("mxc://server/image")));
     }
 
     @Test

@@ -40,7 +40,7 @@ public class AIService {
     protected final List<String> ollamaProxyModels;
     protected final ExtraProviders extra;
     private final PaseoDaemonClient paseoClient;
-    private final PaseoImageFetcher paseoImageFetcher;
+    private final MatrixImageCache imageCache;
 
     public AIService(HttpClient client, ObjectMapper mapper, String homeserver, String accessToken,
             String cerebrasApiKey, String groqApiKey, String openrouterApiKey, String freeLlmApiKey,
@@ -67,7 +67,7 @@ public class AIService {
             String ollamaProxyApiKey, String ollamaProxyUrl,
             List<String> cerebrasModels, List<String> groqModels, List<String> openrouterModels,
             List<String> freeLlmModels, List<String> ollamaProxyModels, ExtraProviders extra,
-            PaseoDaemonClient paseoClient, PaseoImageFetcher paseoImageFetcher) {
+            PaseoDaemonClient paseoClient, MatrixImageCache imageCache) {
         this.client = client;
         this.mapper = mapper;
         this.homeserver = homeserver;
@@ -87,8 +87,9 @@ public class AIService {
         this.extra = extra != null ? extra : new ExtraProviders(
                 null, null, null, null, null, null, null, null, null, null, null, null, null);
         this.paseoClient = paseoClient;
-        this.paseoImageFetcher = paseoImageFetcher;
+        this.imageCache = imageCache;
         this.historyManager = new RoomHistoryManager(client, mapper, homeserver, accessToken);
+        this.historyManager.setImageCache(imageCache);
         this.random = new Random();
     }
 
@@ -789,33 +790,9 @@ public class AIService {
         String batchEventId = null;
         StringBuilder accumulatedStatus = new StringBuilder();
 
-        if (paseoClient != null && paseoImageFetcher != null
-                && shouldUsePaseoForImages(history.imageUrls != null, history.imageUrls)) {
-            try {
-                List<PaseoDaemonClient.Image> images = paseoImageFetcher.fetchImages(history.imageUrls, abortFlag);
-                if (!images.isEmpty()) {
-                    if (abortFlag != null && abortFlag.get()) return;
-                    String paseoPrompt = prompt
-                            + "\n\nAttached images are the most recent images in chronological order, matching image messages in the history.";
-                    String systemPrompt = skipSystem ? null : Prompts.SYSTEM_OVERVIEW;
-                    String raw = AIRequestQueue.run("Paseo (" + paseoClient.provider() + ")",
-                            () -> paseoClient.query(paseoPrompt, systemPrompt, images, timeoutSeconds, abortFlag));
-                    String answer = appendMessageLink(raw, exportRoomId, firstEventId, "Paseo",
-                            paseoClient.provider());
-                    matrixClient.sendMarkdownWithEventId(responseRoomId, answer, threadExtraContent.get());
-                    return;
-                }
-            } catch (Exception e) {
-                if (abortFlag != null && abortFlag.get()) return;
-                if (e instanceof InterruptedException) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-                String errorMsg = e.getMessage() == null ? e.toString() : e.getMessage();
-                System.out.println("Paseo (" + paseoClient.provider() + ") failed: " + errorMsg);
-                accumulatedStatus.append("Paseo (").append(paseoClient.provider()).append(") failed: ")
-                        .append(errorMsg);
-            }
+        if (paseoClient != null && history.imageUrls != null && !history.imageUrls.isEmpty()) {
+            prompt = prompt + "\n\nImage messages in history may include cached file paths like [image file=data/matrix-images/...]. "
+                    + "Open those files on demand when needed; do not guess from placeholders.";
         }
 
         for (int i = 0; i < attempts.size(); i++) {

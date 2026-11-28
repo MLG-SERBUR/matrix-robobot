@@ -115,15 +115,16 @@ public class MatrixRobobot {
                 config, runningOperations);
         String paseoProvider = config.paseoProvider == null || config.paseoProvider.isBlank()
                 ? DEFAULT_PASEO_PROVIDER : config.paseoProvider;
+        MatrixImageCache matrixImageCache = new MatrixImageCache(client, url, config.accessToken);
+        historyManager.setImageCache(matrixImageCache);
         PaseoDaemonClient paseoClient = new PaseoDaemonClient(
                 java.util.List.of("node", "paseo-bridge/paseo-bridge.mjs"), paseoProvider,
                 System.getProperty("user.dir"));
-        PaseoImageFetcher paseoImageFetcher = new PaseoImageFetcher(client, url, config.accessToken);
         AIService aiService = new AIService(client, mapper, url, config.accessToken,
                 config.cerebrasApiKey, config.groqApiKey, config.openrouterApiKey, config.freeLlmApiKey,
                 config.ollamaProxyApiKey, config.ollamaProxyUrl,
                 config.cerebrasModels, config.groqModels, config.openrouterModels,
-                config.freeLlmModels, config.ollamaProxyModels, extraProviders, paseoClient, paseoImageFetcher);
+                config.freeLlmModels, config.ollamaProxyModels, extraProviders, paseoClient, matrixImageCache);
         SemanticSearchService semanticSearchService = new SemanticSearchService(client, mapper, url,
                 config.accessToken);
         CommandDispatcher dispatcher = new CommandDispatcher(client, mapper, url, config.accessToken,

@@ -200,10 +200,10 @@ export async function runPaseoBridge(request, deps = {}) {
         systemPrompt: request.systemPrompt || "",
         options: {
           permission: {
-            read: "deny",
-            list: "deny",
-            glob: "deny",
-            grep: "deny",
+            read: { "*": "deny", "data/matrix-images/**": "allow", "**/data/matrix-images/**": "allow" },
+            list: { "*": "deny", "data/matrix-images/**": "allow", "**/data/matrix-images/**": "allow" },
+            glob: { "*": "deny", "data/matrix-images/**": "allow", "**/data/matrix-images/**": "allow" },
+            grep: { "*": "deny", "data/matrix-images/**": "allow", "**/data/matrix-images/**": "allow" },
             edit: "deny",
             bash: "deny",
             task: "deny",
@@ -222,7 +222,6 @@ export async function runPaseoBridge(request, deps = {}) {
         },
       },
       prompt: request.prompt,
-      images: request.images?.length ? request.images : undefined,
       outputSchema: {
         type: "object",
         properties: { answer: { type: "string" } },

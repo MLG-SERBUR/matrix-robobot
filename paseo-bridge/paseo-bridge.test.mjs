@@ -45,9 +45,11 @@ function createFakeClient({
   const agents = [...existingAgents];
   const archivedIds = [];
   const listCalls = [];
+  const createCalls = [];
   let closed = false;
 
   const client = {
+    calls: { create: createCalls },
     async connect() {},
     async close() {
       closed = true;
@@ -58,6 +60,7 @@ function createFakeClient({
           id: workspaceId,
           agents: {
             async create(options) {
+              createCalls.push(options);
               const snapshot = makeAgentSnapshot({
                 id: createdAgentId,
                 workspaceId,
@@ -315,6 +318,8 @@ test("runPaseoBridge keeps newly created tab active on success and does not arch
   assert.equal(fake.isClosed(), true);
   assert.equal(signalTarget.listenerCount("SIGTERM"), 0);
   assert.equal(signalTarget.listenerCount("SIGINT"), 0);
+  assert.equal(fake.client.calls.create[0].images, undefined);
+  assert.deepEqual(fake.client.calls.create[0].config.options.permission.read, { "*": "deny", "data/matrix-images/**": "allow", "**/data/matrix-images/**": "allow" });
 });
 
 test("runPaseoBridge keeps newly created tab active on success and archives older tabs beyond 5", async () => {
