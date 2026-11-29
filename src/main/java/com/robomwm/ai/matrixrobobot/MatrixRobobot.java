@@ -11,7 +11,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.Iterator;
 import java.util.Map;
@@ -107,6 +109,7 @@ public class MatrixRobobot {
         // Initialize services
         MatrixClient matrixClient = new MatrixClient(client, mapper, url, config.accessToken);
         RoomHistoryManager historyManager = new RoomHistoryManager(client, mapper, url, config.accessToken);
+        historyManager.setSyncedExportRoomId(config.exportRoomId);
         TimezoneService timezoneService = new TimezoneService(mapper);
         LastMessageService lastMessageService = new LastMessageService(matrixClient, historyManager, timezoneService);
         RoomManagementService roomMgmt = new RoomManagementService(matrixClient, client, mapper, url,
@@ -148,9 +151,13 @@ public class MatrixRobobot {
 
         String userId = matrixClient.getUserId();
 
-        // Skip initial sync - we only care about messages after bot starts
-        String since = null;
-        System.out.println("Starting /sync loop (skipping initial sync - only processing new messages)");
+        Path syncCheckpoint = Paths.get("data", "matrix-sync-checkpoint.json");
+        String since = loadSyncCheckpoint(syncCheckpoint, mapper, url, config.exportRoomId);
+        if (since == null) historyManager.clearSyncedExportEvents();
+        historyManager.prefetchStoredExportImages(config.exportRoomId, matrixImageCache);
+        System.out.println(since == null
+                ? "Starting /sync loop (establishing export log from current timeline)"
+                : "Starting /sync loop (resuming saved sync position)");
         System.out.println("Command room: " + config.commandRoomId);
         System.out.println("Export room: " + config.exportRoomId);
 
@@ -180,12 +187,18 @@ public class MatrixRobobot {
                 HttpResponse<String> syncResp = client.send(syncReq, HttpResponse.BodyHandlers.ofString());
                 if (syncResp.statusCode() != 200) {
                     System.out.println("/sync returned: " + syncResp.statusCode());
+                    if (syncResp.statusCode() == 400 && since != null) {
+                        System.err.println("Saved Matrix sync position was rejected; restarting sync and rebuilding export log.");
+                        since = null;
+                        Files.deleteIfExists(syncCheckpoint);
+                        historyManager.clearSyncedExportEvents();
+                    }
                     Thread.sleep(2000);
                     continue;
                 }
 
                 JsonNode root = mapper.readTree(syncResp.body());
-                since = root.path("next_batch").asText(since);
+                String nextSince = root.path("next_batch").asText(since);
 
                 // Handle invites
                 JsonNode inviteRooms = root.path("rooms").path("invite");
@@ -211,6 +224,26 @@ public class MatrixRobobot {
                 while (roomIds.hasNext()) {
                     String roomId = roomIds.next();
                     JsonNode roomNode = rooms.path(roomId);
+                    JsonNode timelineNode = roomNode.path("timeline");
+                    if (roomId.equals(config.exportRoomId)) {
+                        if (timelineNode.path("limited").asBoolean(false)) {
+                            // /sync dropped older timeline events from this batch. Preserve only the
+                            // contiguous suffix; unread anchors outside it will use history fallback.
+                            historyManager.clearSyncedExportEvents();
+                        }
+                        JsonNode exportEvents = timelineNode.path("events");
+                        historyManager.recordSyncedExportEvents(roomId, exportEvents);
+                        if (exportEvents.isArray()) {
+                            for (JsonNode event : exportEvents) {
+                                JsonNode content = event.path("content");
+                                if ("m.room.message".equals(event.path("type").asText(null))
+                                        && "m.image".equals(content.path("msgtype").asText(null))) {
+                                    matrixImageCache.prefetch(roomId, event.path("event_id").asText(null),
+                                            content.path("url").asText(null));
+                                }
+                            }
+                        }
+                    }
 
                     // NEW: Process Ephemeral Events (Read Receipts)
                     JsonNode ephemeralEvents = roomNode.path("ephemeral").path("events");
@@ -220,7 +253,6 @@ public class MatrixRobobot {
                         continue;
                     }
 
-                    JsonNode timelineNode = roomNode.path("timeline");
                     String prevBatch = timelineNode.path("prev_batch").asText(null);
                     JsonNode timeline = timelineNode.path("events");
 
@@ -420,6 +452,10 @@ public class MatrixRobobot {
                         }
                     }
                 }
+                if (nextSince != null && !nextSince.isEmpty()) {
+                    saveSyncCheckpoint(syncCheckpoint, mapper, url, config.exportRoomId, nextSince);
+                    since = nextSince;
+                }
                 currentSleepMs = 2000; // Reset backoff on success
 
             } catch (InterruptedException e) {
@@ -446,6 +482,31 @@ public class MatrixRobobot {
                 }
             }
         }
+    }
+
+    private static String loadSyncCheckpoint(Path path, ObjectMapper mapper, String homeserver, String exportRoomId) {
+        if (!Files.exists(path)) return null;
+        try {
+            JsonNode checkpoint = mapper.readTree(Files.readString(path));
+            if (!homeserver.equals(checkpoint.path("homeserver").asText())
+                    || !exportRoomId.equals(checkpoint.path("exportRoomId").asText())) return null;
+            return checkpoint.path("nextBatch").asText(null);
+        } catch (Exception e) {
+            System.err.println("Failed to load Matrix sync checkpoint: " + e.getMessage());
+            return null;
+        }
+    }
+
+    private static void saveSyncCheckpoint(Path path, ObjectMapper mapper, String homeserver, String exportRoomId,
+            String nextBatch) throws Exception {
+        Files.createDirectories(path.getParent());
+        var checkpoint = mapper.createObjectNode();
+        checkpoint.put("homeserver", homeserver);
+        checkpoint.put("exportRoomId", exportRoomId);
+        checkpoint.put("nextBatch", nextBatch);
+        Path temporary = path.resolveSibling(path.getFileName() + ".tmp");
+        Files.writeString(temporary, mapper.writeValueAsString(checkpoint));
+        Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 
     private static Config loadConfig(String configPath) {

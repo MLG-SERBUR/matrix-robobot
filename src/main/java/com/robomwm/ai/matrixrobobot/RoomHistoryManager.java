@@ -8,6 +8,9 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -20,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.LinkedHashMap;
 import java.util.Iterator;
 
 /**
@@ -40,6 +44,9 @@ public class RoomHistoryManager {
     private final String homeserverUrl;
     private final String accessToken;
     private MatrixImageCache imageCache;
+    private final Path syncedExportLogPath = Path.of("data", "matrix-export-room.jsonl");
+    private final Map<String, JsonNode> syncedExportEvents = new LinkedHashMap<>();
+    private String syncedExportRoomId;
 
     public static class ChatLogsResult {
         public List<String> logs;
@@ -134,6 +141,118 @@ public class RoomHistoryManager {
         this.mapper = mapper;
         this.homeserverUrl = homeserverUrl;
         this.accessToken = accessToken;
+        loadSyncedExportEvents();
+    }
+
+    /** Records the export room timeline delivered by /sync without making another history request. */
+    public synchronized void setSyncedExportRoomId(String roomId) {
+        this.syncedExportRoomId = roomId;
+    }
+
+    public synchronized void recordSyncedExportEvents(String roomId, JsonNode events) {
+        if (syncedExportRoomId == null || !syncedExportRoomId.equals(roomId)) return;
+        if (events == null || !events.isArray()) return;
+        for (JsonNode event : events) {
+            String eventId = event.path("event_id").asText(null);
+            if (eventId == null || eventId.isEmpty() || syncedExportEvents.containsKey(eventId)) continue;
+            try {
+                Files.createDirectories(syncedExportLogPath.getParent());
+                Files.writeString(syncedExportLogPath, mapper.writeValueAsString(event) + "\n",
+                        StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            } catch (Exception e) {
+                throw new IllegalStateException("Failed to persist synced export event " + eventId, e);
+            }
+            syncedExportEvents.put(eventId, event.deepCopy());
+        }
+    }
+
+    /** Clears a log whose continuity can no longer be guaranteed by the sync cursor. */
+    public synchronized void clearSyncedExportEvents() {
+        syncedExportEvents.clear();
+        try {
+            Files.deleteIfExists(syncedExportLogPath);
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to clear synced export log", e);
+        }
+    }
+
+    public void prefetchStoredExportImages(String roomId, MatrixImageCache imageCache) {
+        if (imageCache == null) return;
+        List<JsonNode> events = snapshotSyncedExportEvents(roomId);
+        if (events == null) return;
+        for (JsonNode event : events) {
+            JsonNode content = event.path("content");
+            if ("m.room.message".equals(event.path("type").asText(null))
+                    && "m.image".equals(content.path("msgtype").asText(null))) {
+                imageCache.prefetch(roomId, event.path("event_id").asText(null), content.path("url").asText(null));
+            }
+        }
+    }
+
+    private void loadSyncedExportEvents() {
+        if (!Files.exists(syncedExportLogPath)) return;
+        try {
+            for (String line : Files.readAllLines(syncedExportLogPath)) {
+                if (line.isBlank()) continue;
+                JsonNode event = mapper.readTree(line);
+                String eventId = event.path("event_id").asText(null);
+                if (eventId != null && !eventId.isEmpty()) syncedExportEvents.put(eventId, event);
+            }
+        } catch (Exception e) {
+            System.err.println("Failed to load synced export log: " + e.getMessage());
+            clearSyncedExportEvents();
+        }
+    }
+
+    private ChatLogsResult fetchUnreadMessagesFromSyncedLog(String roomId, String lastReadEventId, ZoneId zoneId,
+            boolean collectImages, boolean aiFriendlyTimestamps, java.util.concurrent.atomic.AtomicBoolean abortFlag,
+            ProgressCallback progressCallback) {
+        List<JsonNode> events;
+        synchronized (this) {
+            if (!roomId.equals(syncedExportRoomId)) return null;
+            events = new ArrayList<>(syncedExportEvents.values());
+        }
+        int anchor = -1;
+        for (int i = 0; i < events.size(); i++) {
+            if (lastReadEventId.equals(events.get(i).path("event_id").asText())) {
+                anchor = i;
+                break;
+            }
+        }
+        if (anchor < 0) return null;
+
+        List<RawLogLine> rawLines = new ArrayList<>();
+        List<String> imageUrls = collectImages ? new ArrayList<>() : null;
+        List<String> imageCaptions = collectImages ? new ArrayList<>() : null;
+        List<String> imageEventIds = collectImages ? new ArrayList<>() : null;
+        for (int i = anchor + 1; i < events.size(); i++) {
+            if (abortFlag != null && abortFlag.get()) break;
+            JsonNode event = events.get(i);
+            if (!"m.room.message".equals(event.path("type").asText(null))) continue;
+            JsonNode content = event.path("content");
+            String body = content.path("body").asText(null);
+            String sender = event.path("sender").asText(null);
+            if (body == null || sender == null) continue;
+            String eventId = event.path("event_id").asText("");
+            String imageUrl = "m.image".equals(content.path("msgtype").asText(null))
+                    ? content.path("url").asText(null) : null;
+            if (collectImages && imageUrl != null && !imageUrl.isEmpty()) {
+                body = formatImagePlaceholder(roomId, eventId, imageUrl, body);
+                imageUrls.add(imageUrl);
+                imageCaptions.add(body);
+                imageEventIds.add(eventId);
+            }
+            rawLines.add(new RawLogLine(event.path("origin_server_ts").asLong(0), sender, body, eventId));
+            if (progressCallback != null && rawLines.size() % 100 == 0) {
+                progressCallback.onProgress(rawLines.size(), estimateFormattedTokens(rawLines, zoneId, aiFriendlyTimestamps));
+            }
+        }
+        if (progressCallback != null && !rawLines.isEmpty()) {
+            progressCallback.onProgress(rawLines.size(), estimateFormattedTokens(rawLines, zoneId, aiFriendlyTimestamps));
+        }
+        String firstEventId = rawLines.isEmpty() ? null : rawLines.get(0).eventId;
+        return new ChatLogsResult(formatLogLines(rawLines, zoneId, aiFriendlyTimestamps), firstEventId, null,
+                imageUrls, imageCaptions, imageEventIds, extractEventIds(rawLines));
     }
 
     public void setImageCache(MatrixImageCache imageCache) {
@@ -723,6 +842,17 @@ public class RoomHistoryManager {
      * Get the last message sent by a user in a room
      */
     public EventInfo getLastMessageFromSender(String roomId, String sender) {
+        List<JsonNode> cachedEvents = snapshotSyncedExportEvents(roomId);
+        if (cachedEvents != null) {
+            for (int i = cachedEvents.size() - 1; i >= 0; i--) {
+                JsonNode event = cachedEvents.get(i);
+                if ("m.room.message".equals(event.path("type").asText(null))
+                        && (sender == null || sender.equals(event.path("sender").asText(null)))) {
+                    return new EventInfo(event.path("event_id").asText(null),
+                            event.path("origin_server_ts").asLong(0));
+                }
+            }
+        }
         try {
             String token = getPaginationToken(roomId, null);
             if (token == null) {
@@ -946,6 +1076,17 @@ public class RoomHistoryManager {
     public int countUnreadMessages(String roomId, String lastReadEventId) {
         if (lastReadEventId == null)
             return -1;
+        List<JsonNode> cachedEvents = snapshotSyncedExportEvents(roomId);
+        if (cachedEvents != null) {
+            for (int i = 0; i < cachedEvents.size(); i++) {
+                if (!lastReadEventId.equals(cachedEvents.get(i).path("event_id").asText())) continue;
+                int count = 0;
+                for (int j = i + 1; j < cachedEvents.size(); j++) {
+                    if ("m.room.message".equals(cachedEvents.get(j).path("type").asText(null))) count++;
+                }
+                return count;
+            }
+        }
         try {
             String token = getPaginationToken(roomId, null);
             if (token == null)
@@ -995,6 +1136,13 @@ public class RoomHistoryManager {
         }
     }
 
+    private List<JsonNode> snapshotSyncedExportEvents(String roomId) {
+        synchronized (this) {
+            if (!roomId.equals(syncedExportRoomId) || syncedExportEvents.isEmpty()) return null;
+            return new ArrayList<>(syncedExportEvents.values());
+        }
+    }
+
     /**
      * Fetch all messages in a room from lastReadEventId to the latest message.
      */
@@ -1022,6 +1170,10 @@ public class RoomHistoryManager {
             ProgressCallback progressCallback) {
         if (lastReadEventId == null)
             return new ChatLogsResult(new ArrayList<>(), null);
+
+        ChatLogsResult cachedResult = fetchUnreadMessagesFromSyncedLog(roomId, lastReadEventId, zoneId,
+                collectImages, aiFriendlyTimestamps, abortFlag, progressCallback);
+        if (cachedResult != null) return cachedResult;
 
         List<RawLogLine> rawLines = new ArrayList<>();
         List<String> imageUrls = collectImages ? new ArrayList<>() : null;
@@ -1427,6 +1579,15 @@ public class RoomHistoryManager {
      * Check if a message is the latest in the room
      */
     public boolean isLatestMessage(String roomId, String eventId) {
+        List<JsonNode> cachedEvents = snapshotSyncedExportEvents(roomId);
+        if (cachedEvents != null) {
+            for (int i = cachedEvents.size() - 1; i >= 0; i--) {
+                JsonNode event = cachedEvents.get(i);
+                if ("m.room.message".equals(event.path("type").asText(null))) {
+                    return eventId.equals(event.path("event_id").asText(null));
+                }
+            }
+        }
         try {
             // Use lightweight filter to avoid 504 timeouts
             String filter = "{\"room\":{\"rooms\":[\"" + roomId + "\"],\"timeline\":{\"limit\":1},\"state\":{\"lazy_load_members\":true}},\"presence\":{\"not_types\":[\"m.presence\"]}}";

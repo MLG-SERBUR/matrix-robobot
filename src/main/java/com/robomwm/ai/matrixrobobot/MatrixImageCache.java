@@ -10,6 +10,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
 public final class MatrixImageCache {
     static final long MAX_IMAGE_SIZE = 5 * 1024 * 1024;
@@ -19,6 +26,16 @@ public final class MatrixImageCache {
     private final String homeserverUrl;
     private final String accessToken;
     private final Path rootDir;
+    private final ExecutorService prefetchExecutor = Executors.newFixedThreadPool(2, new ThreadFactory() {
+        private int nextId;
+        @Override
+        public synchronized Thread newThread(Runnable task) {
+            Thread thread = new Thread(task, "matrix-image-prefetch-" + (++nextId));
+            thread.setDaemon(true);
+            return thread;
+        }
+    });
+    private final ConcurrentHashMap<Path, CompletableFuture<Path>> pendingPrefetches = new ConcurrentHashMap<>();
 
     public MatrixImageCache(HttpClient httpClient, String homeserverUrl, String accessToken) {
         this(httpClient, homeserverUrl, accessToken, Path.of(CACHE_ROOT));
@@ -43,10 +60,58 @@ public final class MatrixImageCache {
         }
     }
 
+    /** Starts downloading a timeline image without delaying the /sync loop. */
+    public void prefetch(String roomId, String eventId, String imageUrl) {
+        if (roomId == null || eventId == null || imageUrl == null || !imageUrl.startsWith("mxc://")) return;
+        try {
+            Path cached = findCachedPath(roomId, eventId, imageUrl);
+            if (cached != null) return;
+            Path key = expectedPath(roomId, eventId, imageUrl);
+            CompletableFuture<Path> pending = new CompletableFuture<>();
+            if (pendingPrefetches.putIfAbsent(key, pending) != null) return;
+            try {
+                prefetchExecutor.execute(() -> {
+                    try {
+                        pending.complete(downloadAndCache(roomId, eventId, imageUrl));
+                    } catch (Exception e) {
+                        pending.completeExceptionally(e);
+                    } finally {
+                        pendingPrefetches.remove(key, pending);
+                    }
+                });
+                pending.whenComplete((path, error) -> {
+                    if (error != null) {
+                        Throwable cause = error instanceof CompletionException ? error.getCause() : error;
+                        System.err.println("Matrix image prefetch failed for " + eventId + ": " + cause.getMessage());
+                    }
+                });
+            } catch (RuntimeException e) {
+                pendingPrefetches.remove(key, pending);
+                throw e;
+            }
+        } catch (Exception e) {
+            System.err.println("Could not queue Matrix image prefetch for " + eventId + ": " + e.getMessage());
+        }
+    }
+
     Path ensureCached(String roomId, String eventId, String imageUrl) throws IOException, InterruptedException {
+        Path cached = findCachedPath(roomId, eventId, imageUrl);
+        if (cached != null) return cached;
+        Path expected = expectedPath(roomId, eventId, imageUrl);
+        CompletableFuture<Path> pending = pendingPrefetches.get(expected);
+        if (pending != null) {
+            try {
+                return pending.get();
+            } catch (ExecutionException e) {
+                // Retry below so a failed background prefetch does not break a requested image.
+            }
+        }
+        return downloadAndCache(roomId, eventId, imageUrl);
+    }
+
+    private Path downloadAndCache(String roomId, String eventId, String imageUrl) throws IOException, InterruptedException {
         String ext = extensionForUrl(imageUrl);
-        Path path = rootDir.resolve(sanitize(roomId)).resolve(sanitize(eventId) + "." + ext);
-        if (Files.exists(path) && Files.size(path) > 0) return path;
+        Path path = expectedPath(roomId, eventId, imageUrl);
 
         byte[] data = downloadThumbnail(imageUrl);
         String detectedExt = extensionForBytes(data, ext);
@@ -59,6 +124,21 @@ public final class MatrixImageCache {
         Files.write(tmp, data, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
         Files.move(tmp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         return path;
+    }
+
+    private Path findCachedPath(String roomId, String eventId, String imageUrl) throws IOException {
+        Path expected = expectedPath(roomId, eventId, imageUrl);
+        if (Files.exists(expected) && Files.size(expected) > 0) return expected;
+        String stem = sanitize(eventId) + ".";
+        for (String ext : new String[] { "png", "jpg", "gif", "webp" }) {
+            Path candidate = expected.getParent().resolve(stem + ext);
+            if (Files.exists(candidate) && Files.size(candidate) > 0) return candidate;
+        }
+        return null;
+    }
+
+    private Path expectedPath(String roomId, String eventId, String imageUrl) {
+        return rootDir.resolve(sanitize(roomId)).resolve(sanitize(eventId) + "." + extensionForUrl(imageUrl));
     }
 
     private byte[] downloadThumbnail(String matrixUrl) throws IOException, InterruptedException {
