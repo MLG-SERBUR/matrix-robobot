@@ -790,9 +790,29 @@ public class AIService {
         String batchEventId = null;
         StringBuilder accumulatedStatus = new StringBuilder();
 
-        if (paseoClient != null && history.imageUrls != null && !history.imageUrls.isEmpty()) {
-            prompt = prompt + "\n\nImage messages in history may include cached file paths like [image file=data/matrix-images/...]. "
-                    + "Open those files on demand when needed; do not guess from placeholders.";
+        if (paseoClient != null && shouldUsePaseoForImages(history.imageUrls != null, history.imageUrls)) {
+            try {
+                String paseoPrompt = prompt
+                        + "\n\nImage messages in history may include cached file paths like [image file=data/matrix-images/...]. "
+                        + "Open those files on demand when needed; do not guess from placeholders.";
+                String systemPrompt = skipSystem ? null : Prompts.SYSTEM_OVERVIEW;
+                String raw = AIRequestQueue.run("Paseo (" + paseoClient.provider() + ")",
+                        () -> paseoClient.query(paseoPrompt, systemPrompt, List.of(), timeoutSeconds, abortFlag));
+                String answer = appendMessageLink(raw, exportRoomId, firstEventId, "Paseo", paseoClient.provider());
+                if (footer != null && !footer.isEmpty()) answer = answer + "\n\n" + footer;
+                matrixClient.sendMarkdownWithEventId(responseRoomId, answer, threadExtraContent.get());
+                return;
+            } catch (Exception e) {
+                if (abortFlag != null && abortFlag.get()) return;
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                String errorMsg = e.getMessage() == null ? e.toString() : e.getMessage();
+                System.out.println("Paseo (" + paseoClient.provider() + ") failed: " + errorMsg);
+                accumulatedStatus.append("Paseo (").append(paseoClient.provider()).append(") failed: ")
+                        .append(errorMsg);
+            }
         }
 
         for (int i = 0; i < attempts.size(); i++) {
