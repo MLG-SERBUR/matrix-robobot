@@ -2,6 +2,19 @@ package com.robomwm.ai.matrixrobobot;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.commonmark.node.AbstractVisitor;
+import org.commonmark.node.Code;
+import org.commonmark.node.FencedCodeBlock;
+import org.commonmark.node.HtmlBlock;
+import org.commonmark.node.HtmlInline;
+import org.commonmark.node.Image;
+import org.commonmark.node.IndentedCodeBlock;
+import org.commonmark.node.Link;
+import org.commonmark.node.LinkReferenceDefinition;
+import org.commonmark.node.Node;
+import org.commonmark.node.SourceSpan;
+import org.commonmark.parser.IncludeSourceSpans;
+import org.commonmark.parser.Parser;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -14,8 +27,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class AIService {
     protected static final long STATUS_UPDATE_INTERVAL_MS = 5000; // 5 seconds
@@ -798,6 +814,7 @@ public class AIService {
                 String systemPrompt = skipSystem ? null : Prompts.SYSTEM_OVERVIEW;
                 String raw = AIRequestQueue.run("Paseo (" + paseoClient.provider() + ")",
                         () -> paseoClient.query(paseoPrompt, systemPrompt, List.of(), timeoutSeconds, abortFlag));
+                raw = linkTopicTimestamps(raw, history.logs, history.eventIds, exportRoomId);
                 String answer = appendMessageLink(raw, exportRoomId, firstEventId, "Paseo", paseoClient.provider());
                 if (footer != null && !footer.isEmpty()) answer = answer + "\n\n" + footer;
                 matrixClient.sendMarkdownWithEventId(responseRoomId, answer, threadExtraContent.get());
@@ -2159,6 +2176,392 @@ public class AIService {
             footer += "\n\n" + messageLink;
         }
         return aiAnswer + footer;
+    }
+
+    private static final Parser MARKDOWN_PARSER = Parser.builder()
+            .includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES)
+            .build();
+    private static final Pattern SOURCE_TIMESTAMP_PATTERN =
+            Pattern.compile("^\\[(?:(\\d{4}-\\d{2}-\\d{2}) )?(\\d{1,2}:\\d{2})\\]");
+    private static final Pattern ANSWER_TIMESTAMP_PATTERN = Pattern.compile(
+            "\\[(?:(\\d{4}-\\d{2}-\\d{2})(?:[ T]|,\\s*))?(\\d{1,2}:\\d{2})(?:\\s*(AM|PM|am|pm)(?![\\w]))?\\](?!\\()"
+                    + "|(?<![\\w/:.])(?:(\\d{4}-\\d{2}-\\d{2})(?:[ T]|,\\s*))?(\\d{1,2}:\\d{2})(?:\\s*(AM|PM|am|pm)(?![\\w]))?(?![\\w:]|\\.\\d)");
+    private static final Pattern BARE_URL_PATTERN = Pattern.compile(
+            "https?://[^\\s<>()\\[\\]]+(?:\\([^\\s<>()\\[\\]]*\\)[^\\s<>()\\[\\]]*)*");
+    private static final Pattern STANDALONE_DATE_HEADER_PATTERN = Pattern.compile(
+            "^(?:\\s*(?:#{1,6}|>|[-*+])\\s+)*[*_\\[(\\s]*(\\d{4}-\\d{2}-\\d{2})[*_\\]):\\s]*$");
+    private static final Pattern HTML_ANCHOR_OPEN_PATTERN = Pattern.compile("(?is)^<a(?:\\s|>|$)");
+    private static final Pattern HTML_ANCHOR_CLOSE_PATTERN = Pattern.compile("(?is)^</a\\s*>");
+
+    private record TimestampSourceEntry(int index, String date, String time, String eventId) {}
+
+    private record TimestampIndex(
+            Map<String, List<TimestampSourceEntry>> byDateTime,
+            Map<String, List<TimestampSourceEntry>> byTime) {}
+
+    private record TextRange(int start, int end) {}
+
+    private static final class TimestampMatch {
+        final int start;
+        final int end;
+        final String displayText;
+        final String effectiveDate;
+        final String normalizedTime;
+        TimestampSourceEntry resolved;
+
+        TimestampMatch(int start, int end, String displayText, String effectiveDate, String normalizedTime) {
+            this.start = start;
+            this.end = end;
+            this.displayText = displayText;
+            this.effectiveDate = effectiveDate;
+            this.normalizedTime = normalizedTime;
+        }
+    }
+
+    /**
+     * Links recognizable timestamp mentions in an AI answer to their matching Matrix messages
+     * without touching existing Markdown links, code blocks, inline code, or URLs.
+     */
+    static String linkTopicTimestamps(String answer, List<String> logs, List<String> eventIds, String roomId) {
+        if (answer == null || answer.isEmpty() || logs == null || eventIds == null || roomId == null || roomId.isBlank()) {
+            return answer;
+        }
+
+        TimestampIndex index = indexSourceTimestamps(logs, eventIds);
+        if (index.byDateTime().isEmpty()) return answer;
+
+        int[][] lineBounds = buildLineOffsets(answer);
+        int[] lineStarts = lineBounds[0];
+        int[] lineEnds = lineBounds[1];
+        List<TextRange> protectedRanges = collectProtectedRanges(answer, lineStarts, lineEnds);
+        List<TimestampMatch> matches = collectAnswerTimestamps(answer, lineStarts, lineEnds, protectedRanges);
+        if (matches.isEmpty()) return answer;
+
+        resolveTimestamps(matches, index);
+        return rewriteAnswerWithLinks(answer, matches, roomId);
+    }
+
+    private static TimestampIndex indexSourceTimestamps(List<String> logs, List<String> eventIds) {
+        Map<String, List<TimestampSourceEntry>> byDateTime = new HashMap<>();
+        Map<String, List<TimestampSourceEntry>> byTime = new HashMap<>();
+        String currentDate = null;
+        int count = Math.min(logs.size(), eventIds.size());
+        for (int i = 0; i < count; i++) {
+            String log = logs.get(i);
+            String eventId = eventIds.get(i);
+            if (log == null) continue;
+            Matcher timestamp = SOURCE_TIMESTAMP_PATTERN.matcher(log);
+            if (!timestamp.find()) continue;
+            if (timestamp.group(1) != null) currentDate = timestamp.group(1);
+            if (currentDate == null || eventId == null || eventId.isBlank()) continue;
+            String normalizedTime = normalizeTime24Hour(timestamp.group(2), null);
+            if (normalizedTime == null) continue;
+            TimestampSourceEntry entry = new TimestampSourceEntry(i, currentDate, normalizedTime, eventId);
+            byDateTime.computeIfAbsent(currentDate + " " + normalizedTime, ignored -> new ArrayList<>()).add(entry);
+            byTime.computeIfAbsent(normalizedTime, ignored -> new ArrayList<>()).add(entry);
+        }
+        return new TimestampIndex(byDateTime, byTime);
+    }
+
+    private static int[][] buildLineOffsets(String text) {
+        List<Integer> starts = new ArrayList<>();
+        List<Integer> ends = new ArrayList<>();
+        int n = text.length();
+        int i = 0;
+        while (i < n) {
+            int lineStart = i;
+            while (i < n && text.charAt(i) != '\n' && text.charAt(i) != '\r') {
+                i++;
+            }
+            starts.add(lineStart);
+            ends.add(i);
+            if (i < n) {
+                i += (text.charAt(i) == '\r' && i + 1 < n && text.charAt(i + 1) == '\n') ? 2 : 1;
+            }
+        }
+        return new int[][] {
+                starts.stream().mapToInt(Integer::intValue).toArray(),
+                ends.stream().mapToInt(Integer::intValue).toArray()
+        };
+    }
+
+    private static List<TextRange> collectProtectedRanges(String answer, int[] lineStarts, int[] lineEnds) {
+        List<TextRange> ranges = new ArrayList<>();
+        Node document = MARKDOWN_PARSER.parse(answer);
+        document.accept(new AbstractVisitor() {
+            int anchorStart = -1;
+            int anchorDepth = 0;
+
+            @Override public void visit(Link node) { addNodeSpans(node); }
+            @Override public void visit(Image node) { addNodeSpans(node); }
+            @Override public void visit(Code node) { addNodeSpans(node); }
+            @Override public void visit(FencedCodeBlock node) { addNodeSpans(node); }
+            @Override public void visit(IndentedCodeBlock node) { addNodeSpans(node); }
+            @Override public void visit(HtmlBlock node) { addNodeSpans(node); }
+            @Override public void visit(LinkReferenceDefinition node) { addNodeSpans(node); }
+
+            @Override
+            public void visit(HtmlInline node) {
+                addNodeSpans(node);
+                String literal = node.getLiteral();
+                List<SourceSpan> spans = node.getSourceSpans();
+                if (literal == null || spans.isEmpty()) return;
+                int start = spanStartOffset(spans.get(0), lineStarts, lineEnds);
+                int end = spanEndOffset(spans.get(spans.size() - 1), lineStarts, lineEnds);
+                if (HTML_ANCHOR_OPEN_PATTERN.matcher(literal).find() && !literal.endsWith("/>")) {
+                    if (anchorDepth == 0) anchorStart = start;
+                    anchorDepth++;
+                } else if (HTML_ANCHOR_CLOSE_PATTERN.matcher(literal).find() && anchorDepth > 0) {
+                    anchorDepth--;
+                    if (anchorDepth == 0 && anchorStart >= 0 && anchorStart < end) {
+                        ranges.add(new TextRange(anchorStart, end));
+                        anchorStart = -1;
+                    }
+                }
+            }
+
+            private void addNodeSpans(Node node) {
+                for (SourceSpan span : node.getSourceSpans()) {
+                    int start = spanStartOffset(span, lineStarts, lineEnds);
+                    int end = spanEndOffset(span, lineStarts, lineEnds);
+                    if (start < end) {
+                        ranges.add(new TextRange(start, end));
+                    }
+                }
+            }
+        });
+
+        Matcher urlMatcher = BARE_URL_PATTERN.matcher(answer);
+        while (urlMatcher.find()) {
+            ranges.add(new TextRange(urlMatcher.start(), urlMatcher.end()));
+        }
+        return mergeRanges(ranges);
+    }
+
+    private static int spanStartOffset(SourceSpan span, int[] lineStarts, int[] lineEnds) {
+        int line = span.getLineIndex();
+        if (line < 0 || line >= lineStarts.length) return 0;
+        return Math.min(lineEnds[line], lineStarts[line] + Math.max(0, span.getColumnIndex()));
+    }
+
+    private static int spanEndOffset(SourceSpan span, int[] lineStarts, int[] lineEnds) {
+        int line = span.getLineIndex();
+        if (line < 0 || line >= lineStarts.length) return 0;
+        int start = spanStartOffset(span, lineStarts, lineEnds);
+        return Math.min(lineEnds[line], start + Math.max(0, span.getLength()));
+    }
+
+    private static List<TextRange> mergeRanges(List<TextRange> ranges) {
+        if (ranges.size() <= 1) return ranges;
+        ranges.sort(Comparator.comparingInt(TextRange::start).thenComparingInt(TextRange::end));
+        List<TextRange> merged = new ArrayList<>(ranges.size());
+        TextRange current = ranges.get(0);
+        for (int i = 1; i < ranges.size(); i++) {
+            TextRange next = ranges.get(i);
+            if (next.start() <= current.end()) {
+                current = new TextRange(current.start(), Math.max(current.end(), next.end()));
+            } else {
+                merged.add(current);
+                current = next;
+            }
+        }
+        merged.add(current);
+        return merged;
+    }
+
+    private static boolean overlapsProtected(int start, int end, List<TextRange> protectedRanges) {
+        for (TextRange range : protectedRanges) {
+            if (range.start() >= end) break;
+            if (range.end() > start) return true;
+        }
+        return false;
+    }
+
+    private static List<TimestampMatch> collectAnswerTimestamps(
+            String answer, int[] lineStarts, int[] lineEnds, List<TextRange> protectedRanges) {
+        List<TimestampMatch> matches = new ArrayList<>();
+        Matcher matcher = ANSWER_TIMESTAMP_PATTERN.matcher(answer);
+        matcher.useTransparentBounds(true).useAnchoringBounds(false);
+        String sectionDate = null;
+
+        for (int lineIdx = 0; lineIdx < lineStarts.length; lineIdx++) {
+            int lineStart = lineStarts[lineIdx];
+            int lineEnd = lineEnds[lineIdx];
+            String line = answer.substring(lineStart, lineEnd);
+
+            Matcher headerMatcher = STANDALONE_DATE_HEADER_PATTERN.matcher(line);
+            if (headerMatcher.matches()) {
+                int dateStart = lineStart + headerMatcher.start(1);
+                int dateEnd = lineStart + headerMatcher.end(1);
+                if (!overlapsProtected(dateStart, dateEnd, protectedRanges)) {
+                    sectionDate = headerMatcher.group(1);
+                    continue;
+                }
+            }
+
+            matcher.region(lineStart, lineEnd);
+            while (matcher.find()) {
+                ParsedTimestampToken parsed = parseTimestampMatch(answer, matcher, protectedRanges);
+                if (parsed == null) continue;
+                if (parsed.explicitDateOnMatch() != null && !parsed.explicitDateOnMatch().equals(sectionDate)) {
+                    sectionDate = null;
+                }
+                matches.add(parsed.toMatch(sectionDate));
+            }
+        }
+        return matches;
+    }
+
+    private record ParsedTimestampToken(int start, int end, String displayText, String explicitDateOnMatch, String normalizedTime) {
+        TimestampMatch toMatch(String sectionDate) {
+            String effectiveDate = explicitDateOnMatch != null ? explicitDateOnMatch : sectionDate;
+            return new TimestampMatch(start, end, displayText, effectiveDate, normalizedTime);
+        }
+    }
+
+    private static ParsedTimestampToken parseTimestampMatch(
+            String answer, Matcher matcher, List<TextRange> protectedRanges) {
+        boolean bracketed = matcher.group(2) != null;
+        String date = bracketed ? matcher.group(1) : matcher.group(4);
+        String rawTime = bracketed ? matcher.group(2) : matcher.group(5);
+        String ampm = bracketed ? matcher.group(3) : matcher.group(6);
+        int start = matcher.start();
+        int end = matcher.end();
+
+        String normalizedTime = normalizeTime24Hour(rawTime, ampm);
+        if (normalizedTime == null) {
+            if (bracketed || ampm == null) return null;
+            int timeEnd = matcher.end(5);
+            if (matcher.start(6) <= timeEnd) return null;
+            normalizedTime = normalizeTime24Hour(rawTime, null);
+            if (normalizedTime == null) return null;
+            end = timeEnd;
+        }
+
+        if (overlapsProtected(start, end, protectedRanges)) return null;
+        String displayText = bracketed ? answer.substring(start + 1, end - 1) : answer.substring(start, end);
+        return new ParsedTimestampToken(start, end, displayText, date, normalizedTime);
+    }
+
+    private static String normalizeTime24Hour(String rawTime, String ampm) {
+        int colon = rawTime.indexOf(':');
+        if (colon <= 0) return null;
+        int hour;
+        int minute;
+        try {
+            hour = Integer.parseInt(rawTime.substring(0, colon));
+            minute = Integer.parseInt(rawTime.substring(colon + 1));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        if (minute < 0 || minute > 59) return null;
+        if (ampm != null) {
+            if (hour < 1 || hour > 12) return null;
+            boolean isPm = ampm.equalsIgnoreCase("pm");
+            hour = isPm ? (hour == 12 ? 12 : hour + 12) : (hour == 12 ? 0 : hour);
+        } else if (hour < 0 || hour > 23) {
+            return null;
+        }
+        return (hour < 10 ? "0" : "") + hour + ":" + (minute < 10 ? "0" : "") + minute;
+    }
+
+    private static void resolveTimestamps(List<TimestampMatch> matches, TimestampIndex index) {
+        // Pass 1: explicit date (or section date) and unique time-only matches.
+        for (TimestampMatch match : matches) {
+            if (match.effectiveDate != null) {
+                List<TimestampSourceEntry> candidates = index.byDateTime().get(match.effectiveDate + " " + match.normalizedTime);
+                if (candidates != null && !candidates.isEmpty()) {
+                    match.resolved = candidates.get(0);
+                }
+            } else {
+                List<TimestampSourceEntry> candidates = index.byTime().get(match.normalizedTime);
+                if (candidates != null && hasSingleDate(candidates)) {
+                    match.resolved = candidates.get(0);
+                }
+            }
+        }
+
+        // Pass 2: disambiguate remaining time-only matches bounded by resolved neighbors.
+        boolean changed;
+        do {
+            changed = false;
+            for (int k = 0; k < matches.size(); k++) {
+                TimestampMatch match = matches.get(k);
+                if (match.resolved != null || match.effectiveDate != null) continue;
+                TimestampSourceEntry resolved = resolveBracketedCandidate(matches, k, index);
+                if (resolved != null) {
+                    match.resolved = resolved;
+                    changed = true;
+                }
+            }
+        } while (changed);
+    }
+
+    private static TimestampSourceEntry resolveBracketedCandidate(
+            List<TimestampMatch> matches, int pos, TimestampIndex index) {
+        TimestampMatch target = matches.get(pos);
+        List<TimestampSourceEntry> candidates = index.byTime().get(target.normalizedTime);
+        if (candidates == null || candidates.isEmpty()) return null;
+
+        TimestampSourceEntry left = null;
+        for (int i = pos - 1; i >= 0; i--) {
+            if (matches.get(i).resolved != null) {
+                left = matches.get(i).resolved;
+                break;
+            }
+        }
+        TimestampSourceEntry right = null;
+        for (int i = pos + 1; i < matches.size(); i++) {
+            if (matches.get(i).resolved != null) {
+                right = matches.get(i).resolved;
+                break;
+            }
+        }
+        if (left == null || right == null) return null;
+
+        if (left.date().equals(right.date())) {
+            int minIdx = Math.min(left.index(), right.index());
+            int maxIdx = Math.max(left.index(), right.index());
+            for (TimestampSourceEntry entry : candidates) {
+                if (entry.date().equals(left.date()) && entry.index() >= minIdx && entry.index() <= maxIdx) {
+                    return entry;
+                }
+            }
+            return null;
+        }
+
+        if (left.index() >= right.index()
+                || left.time().equals(target.normalizedTime)
+                || right.time().equals(target.normalizedTime)) {
+            return null;
+        }
+
+        List<TimestampSourceEntry> bounded = new ArrayList<>();
+        for (TimestampSourceEntry entry : candidates) {
+            if (entry.index() > left.index() && entry.index() < right.index()) {
+                bounded.add(entry);
+            }
+        }
+        return hasSingleDate(bounded) ? bounded.get(0) : null;
+    }
+
+    private static boolean hasSingleDate(List<TimestampSourceEntry> entries) {
+        return !entries.isEmpty() && entries.get(0).date().equals(entries.get(entries.size() - 1).date());
+    }
+
+    private static String rewriteAnswerWithLinks(String answer, List<TimestampMatch> matches, String roomId) {
+        StringBuilder out = new StringBuilder(answer.length() + 128);
+        int cursor = 0;
+        for (TimestampMatch match : matches) {
+            if (match.resolved == null) continue;
+            out.append(answer, cursor, match.start);
+            out.append('[').append(match.displayText).append("](https://matrix.to/#/")
+                    .append(roomId).append('/').append(match.resolved.eventId()).append(')');
+            cursor = match.end;
+        }
+        if (cursor == 0) return answer;
+        out.append(answer, cursor, answer.length());
+        return out.toString();
     }
 
     private static List<String> filterUserMessages(List<String> logs, String userId) {

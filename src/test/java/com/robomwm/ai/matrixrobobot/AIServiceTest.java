@@ -36,6 +36,151 @@ class AIServiceTest {
     }
 
     @Test
+    void paseoTopicTimestampsLinkToMatchingMessagesAcrossDates() {
+        List<String> logs = List.of(
+                "[2026-12-01 9:30] <@alice:example.org> first topic",
+                "[9:45] <@bob:example.org> second topic",
+                "[2026-12-02 9:45] <@carol:example.org> third topic");
+        List<String> eventIds = List.of("$first", "$second", "$third");
+        String answer = "- [2026-12-01 09:30] First\n- [2026-12-01 9:45] Second\n- [2026-12-02 09:45] Third";
+
+        assertEquals(
+                "- [2026-12-01 09:30](https://matrix.to/#/!room:example.org/$first) First"
+                        + "\n- [2026-12-01 9:45](https://matrix.to/#/!room:example.org/$second) Second"
+                        + "\n- [2026-12-02 09:45](https://matrix.to/#/!room:example.org/$third) Third",
+                AIService.linkTopicTimestamps(answer, logs, eventIds, "!room:example.org"));
+    }
+
+    @Test
+    void paseoTopicTimestampWithoutSourceMatchRemainsUnlinked() {
+        String answer = "- [2026-12-02 09:30] Topic";
+
+        assertEquals(answer, AIService.linkTopicTimestamps(
+                answer, List.of("[2026-12-01 9:30] <@alice:example.org> source"),
+                List.of("$source"), "!room:example.org"));
+    }
+
+    @Test
+    void paseoTimestampPostProcessingKeepsModelFormattingAndLeavesAmbiguousTimesAlone() {
+        List<String> logs = List.of(
+                "[2026-12-01 9:30] <@alice:example.org> first",
+                "[9:45] <@bob:example.org> second",
+                "[2026-12-02 9:45] <@carol:example.org> third",
+                "[10:00] <@dave:example.org> fourth");
+        List<String> eventIds = List.of("$first", "$second", "$third", "$fourth");
+        String answer = "Started 9:30; next [9:45]; then 2026-12-02T09:45; last 10:00.";
+
+        assertEquals(
+                "Started [9:30](https://matrix.to/#/!room:example.org/$first); next [9:45]; "
+                        + "then [2026-12-02T09:45](https://matrix.to/#/!room:example.org/$third); "
+                        + "last [10:00](https://matrix.to/#/!room:example.org/$fourth).",
+                AIService.linkTopicTimestamps(answer, logs, eventIds, "!room:example.org"));
+    }
+
+    @Test
+    void paseoTimestampSkipsMarkdownLinksCodeBlocksAndUrls() {
+        List<String> logs = List.of(
+                "[2026-12-01 9:30] <@alice:example.org> first",
+                "[12:34] <@bob:example.org> second");
+        List<String> eventIds = List.of("$first", "$second");
+        String answer = String.join("\n",
+                "- Existing [9:30](https://example.com) and [topic 9:30](https://example.org)",
+                "- Ref [9:30][r1] and image ![9:30](https://example.com/9:30.png)",
+                "- Inline `[9:30]` and URL https://example.com/watch?t=12:34",
+                "- HTML <a href=\"https://example.com/?t=12:34\">9:30</a> and duration 12:34:56",
+                "- Real topic at 9:30 and 12:34.",
+                "",
+                "```",
+                "[9:30] inside fenced code",
+                "```",
+                "",
+                "[r1]: https://example.net/12:34");
+
+        String expected = String.join("\n",
+                "- Existing [9:30](https://example.com) and [topic 9:30](https://example.org)",
+                "- Ref [9:30][r1] and image ![9:30](https://example.com/9:30.png)",
+                "- Inline `[9:30]` and URL https://example.com/watch?t=12:34",
+                "- HTML <a href=\"https://example.com/?t=12:34\">9:30</a> and duration 12:34:56",
+                "- Real topic at [9:30](https://matrix.to/#/!room:example.org/$first) and [12:34](https://matrix.to/#/!room:example.org/$second).",
+                "",
+                "```",
+                "[9:30] inside fenced code",
+                "```",
+                "",
+                "[r1]: https://example.net/12:34");
+
+        assertEquals(expected, AIService.linkTopicTimestamps(answer, logs, eventIds, "!room:example.org"));
+    }
+
+    @Test
+    void paseoTimestampSupportsTwelveHourAndSectionDateAndChronologicalBrackets() {
+        List<String> logs = List.of(
+                "[2026-12-01 0:05] <@a:example.org> midnight",
+                "[9:45] <@b:example.org> day1 morning",
+                "[14:30] <@c:example.org> day1 afternoon",
+                "[2026-12-02 9:45] <@d:example.org> day2 morning",
+                "[11:00] <@e:example.org> day2 late");
+        List<String> eventIds = List.of("$m", "$d1am", "$d1pm", "$d2am", "$d2late");
+
+        String sectionAnswer = String.join("\n",
+                "### 2026-12-01",
+                "- [12:05 AM] Midnight",
+                "- [9:45] Morning",
+                "- 2:30 PM Afternoon",
+                "### 2026-12-02",
+                "- [9:45] Day 2 morning");
+        assertEquals(
+                String.join("\n",
+                        "### 2026-12-01",
+                        "- [12:05 AM](https://matrix.to/#/!room:example.org/$m) Midnight",
+                        "- [9:45](https://matrix.to/#/!room:example.org/$d1am) Morning",
+                        "- [2:30 PM](https://matrix.to/#/!room:example.org/$d1pm) Afternoon",
+                        "### 2026-12-02",
+                        "- [9:45](https://matrix.to/#/!room:example.org/$d2am) Day 2 morning"),
+                AIService.linkTopicTimestamps(sectionAnswer, logs, eventIds, "!room:example.org"));
+
+        // Chronological bracketing resolves ambiguous 9:45 inside day 1, and leaves unbracketed trailing 9:45 alone.
+        String bracketedAnswer = "- [2026-12-01 0:05] Start\n- [9:45] Middle\n- 14:30 am I done?\n- Highlight: [9:45]";
+        assertEquals(
+                "- [2026-12-01 0:05](https://matrix.to/#/!room:example.org/$m) Start\n"
+                        + "- [9:45](https://matrix.to/#/!room:example.org/$d1am) Middle\n"
+                        + "- [14:30](https://matrix.to/#/!room:example.org/$d1pm) am I done?\n"
+                        + "- Highlight: [9:45]",
+                AIService.linkTopicTimestamps(bracketedAnswer, logs, eventIds, "!room:example.org"));
+    }
+
+    @Test
+    void paseoTimestampSupportsCommaDatesAndSameDayReverseBracket() {
+        List<String> logs = List.of(
+                "[2026-12-01 9:30] <@a:example.org> one",
+                "[9:45] <@b:example.org> two",
+                "[10:00] <@c:example.org> three",
+                "[2026-12-02 9:45] <@d:example.org> four");
+        List<String> eventIds = List.of("$1", "$2", "$3", "$4");
+
+        String answer = "- [2026-12-01, 10:00] Latest first\n- [9:45] Middle\n- [2026-12-01 9:30] Earliest";
+        assertEquals(
+                "- [2026-12-01, 10:00](https://matrix.to/#/!room:example.org/$3) Latest first\n"
+                        + "- [9:45](https://matrix.to/#/!room:example.org/$2) Middle\n"
+                        + "- [2026-12-01 9:30](https://matrix.to/#/!room:example.org/$1) Earliest",
+                AIService.linkTopicTimestamps(answer, logs, eventIds, "!room:example.org"));
+
+        // Cross-day forward bracketing resolves [9:45] when bounded strictly before day 2's 9:45.
+        List<String> crossDayLogs = List.of(
+                "[2026-12-01 9:30] <@a:example.org> one",
+                "[9:45] <@b:example.org> two",
+                "[2026-12-02 9:40] <@c:example.org> three",
+                "[9:45] <@d:example.org> four");
+        List<String> crossDayIds = List.of("$1", "$2", "$3", "$4");
+        assertEquals(
+                "- [9:30](https://matrix.to/#/!room:example.org/$1) A\n"
+                        + "- [9:45](https://matrix.to/#/!room:example.org/$2) B\n"
+                        + "- [9:40](https://matrix.to/#/!room:example.org/$3) C",
+                AIService.linkTopicTimestamps("- [9:30] A\n- [9:45] B\n- [9:40] C",
+                        crossDayLogs, crossDayIds, "!room:example.org"));
+    }
+
+    @Test
     void qualityFilteringDropsImagesFromFilteredMessages() {
         RoomHistoryManager.ChatLogsResult history = new RoomHistoryManager.ChatLogsResult(
                 List.of("[date] <@filtered:example.org> image", "[date] <@kept:example.org> text"),
