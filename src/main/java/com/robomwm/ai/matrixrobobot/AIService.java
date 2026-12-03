@@ -34,6 +34,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class AIService {
+    private static final String PASEO_IMAGE_HISTORY_INSTRUCTION =
+            "Image messages in history may include cached file paths like [image file=data/matrix-images/...]. "
+                    + "Open those files as needed to clarify what is being discussed, particularly for topics "
+                    + "relevant to the request; do not guess from placeholders.";
+
     protected static final long STATUS_UPDATE_INTERVAL_MS = 5000; // 5 seconds
     protected final HttpClient client;
     protected final ObjectMapper mapper;
@@ -808,9 +813,7 @@ public class AIService {
 
         if (paseoClient != null && shouldUsePaseoForImages(history.imageUrls != null, history.imageUrls)) {
             try {
-                String paseoPrompt = prompt
-                        + "\n\nImage messages in history may include cached file paths like [image file=data/matrix-images/...]. "
-                        + "Open those files on demand when needed; do not guess from placeholders.";
+                String paseoPrompt = buildPrompt(question, curLogs, promptPrefix, PASEO_IMAGE_HISTORY_INSTRUCTION);
                 String systemPrompt = skipSystem ? null : Prompts.SYSTEM_OVERVIEW;
                 String raw = AIRequestQueue.run("Paseo (" + paseoClient.provider() + ")",
                         () -> paseoClient.query(paseoPrompt, systemPrompt, List.of(), timeoutSeconds, abortFlag));
@@ -2050,6 +2053,10 @@ public class AIService {
             "@bot:kitty.haus");
 
     protected String buildPrompt(String question, List<String> logs, String promptPrefix) {
+        return buildPrompt(question, logs, promptPrefix, null);
+    }
+
+    String buildPrompt(String question, List<String> logs, String promptPrefix, String preambleAddition) {
         List<String> effectiveLogs = logs;
 
         // If no question is provided, filter out lines containing ignored domains
@@ -2078,14 +2085,18 @@ public class AIService {
         }
 
         String logsStr = String.join("\n", effectiveLogs);
+        String promptPreamble;
         if (question != null && !question.isEmpty()) {
             if (Prompts.DEBUGAI_PREFIX.equals(promptPrefix)) {
-                return question + "\n\n" + logsStr;
+                promptPreamble = question + "\n\n";
+            } else {
+                promptPreamble = Prompts.QUESTION_PREFIX + question + Prompts.QUESTION_SUFFIX;
             }
-            return Prompts.QUESTION_PREFIX + question + Prompts.QUESTION_SUFFIX + logsStr;
         } else {
-            return promptPrefix + logsStr;
+            promptPreamble = promptPrefix;
         }
+        String addition = preambleAddition == null ? "" : preambleAddition + "\n\n";
+        return promptPreamble + addition + logsStr;
     }
 
     private List<Map<String, String>> buildMessages(String prompt, boolean skipSystem, boolean isAsk) {

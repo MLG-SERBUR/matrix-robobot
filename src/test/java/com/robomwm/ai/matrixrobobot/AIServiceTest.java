@@ -36,6 +36,18 @@ class AIServiceTest {
     }
 
     @Test
+    void paseoImageInstructionIsBeforeHistoryAfterTheInitialPrompt() {
+        AIService service = new AIService(HttpClient.newHttpClient(), new ObjectMapper(), "https://x", "t",
+                null, null, null, null, null, null, null, null, null, null, null);
+        String instruction = "Open cached image files on demand.";
+
+        assertEquals("'What is shown?' Answer this prompt using these chat logs:\n\n"
+                        + instruction + "\n\n[history image]",
+                service.buildPrompt("What is shown?", List.of("[history image]"), AIService.Prompts.ASK_PREFIX,
+                        instruction));
+    }
+
+    @Test
     void paseoTopicTimestampsLinkToMatchingMessagesAcrossDates() {
         List<String> logs = List.of(
                 "[2026-12-01 9:30] <@alice:example.org> first topic",
