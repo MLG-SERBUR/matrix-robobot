@@ -18,6 +18,8 @@ public final class PaseoDaemonClient {
 
     public record Image(String base64, String mimeType) {}
 
+    public record QueryResult(String answer, String agentId) {}
+
     private final List<String> bridgeCommand;
     private final String provider;
     private final String cwd;
@@ -38,13 +40,14 @@ public final class PaseoDaemonClient {
         return provider;
     }
 
-    public String query(String prompt, String systemPrompt, List<Image> images, int timeoutSeconds,
-            AtomicBoolean abortFlag) throws IOException, InterruptedException {
+    public QueryResult query(String prompt, String systemPrompt, List<Image> images, int timeoutSeconds,
+            AtomicBoolean abortFlag, String existingAgentId) throws IOException, InterruptedException {
         ObjectNode request = MAPPER.createObjectNode();
         request.put("provider", provider);
         request.put("prompt", prompt);
         request.put("cwd", cwd);
         request.put("timeoutMs", TimeUnit.SECONDS.toMillis(timeoutSeconds));
+        if (existingAgentId != null && !existingAgentId.isBlank()) request.put("agentId", existingAgentId);
         if (systemPrompt != null) request.put("systemPrompt", systemPrompt);
         ArrayNode imageNodes = request.putArray("images");
         for (Image image : images) {
@@ -77,11 +80,7 @@ public final class PaseoDaemonClient {
                 throw new IOException("Paseo bridge exited " + process.exitValue() + ": " + truncate(error, 500));
             }
             JsonNode result = MAPPER.readTree(output);
-            String answer = result.path("answer").asText(null);
-            if (answer == null || answer.isBlank()) {
-                throw new IOException("Paseo bridge returned no answer");
-            }
-            return answer;
+            return parseBridgeResult(result);
         } catch (InterruptedException e) {
             terminateProcess(process);
             Thread.currentThread().interrupt();
@@ -93,6 +92,16 @@ public final class PaseoDaemonClient {
             terminateProcess(process);
             throw e;
         }
+    }
+
+    static QueryResult parseBridgeResult(JsonNode result) throws IOException {
+        String answer = result.path("answer").asText(null);
+        if (answer == null || answer.isBlank()) {
+            throw new IOException("Paseo bridge returned no answer");
+        }
+        String agentId = result.path("agentId").asText(null);
+        if (agentId != null && agentId.isBlank()) agentId = null;
+        return new QueryResult(answer, agentId);
     }
 
     private static void terminateProcess(Process process) {

@@ -514,6 +514,32 @@ public class AIService {
         return botContext;
     }
 
+    static java.util.Map<String, Object> attachPaseoAgentId(java.util.Map<String, Object> extra, String agentId) {
+        if (agentId == null || agentId.isBlank()) return extra;
+        java.util.Map<String, Object> effective = extra;
+        if (effective == null) {
+            effective = new java.util.HashMap<>();
+            threadExtraContent.set(effective);
+        }
+        Object ctxObj = effective.get("ai.matrixrobobot.context");
+        java.util.Map<String, Object> ctx;
+        if (ctxObj instanceof java.util.Map) {
+            @SuppressWarnings("unchecked")
+            java.util.Map<String, Object> existing = (java.util.Map<String, Object>) ctxObj;
+            ctx = existing;
+        } else {
+            ctx = new java.util.HashMap<>();
+            effective.put("ai.matrixrobobot.context", ctx);
+        }
+        ctx.put("paseoAgentId", agentId);
+        return effective;
+    }
+
+    static String buildPaseoFollowUpPrompt(String question) {
+        String q = question == null ? "" : question.trim();
+        return "'" + q + "'\n\nReply only with a JSON object {\"answer\": \"...\"}.";
+    }
+
     public void queryAI(String responseRoomId, String exportRoomId, int hours, String fromToken, String question,
             String startEventId, String endEventId, boolean forward, ZoneId zoneId, int maxMessages, String promptPrefix,
             java.util.concurrent.atomic.AtomicBoolean abortFlag, Backend preferredBackend) {
@@ -816,12 +842,14 @@ public class AIService {
             try {
                 String paseoPrompt = buildPrompt(question, curLogs, promptPrefix, PASEO_IMAGE_HISTORY_INSTRUCTION);
                 String systemPrompt = skipSystem ? null : Prompts.SYSTEM_OVERVIEW;
-                String raw = AIRequestQueue.run("Paseo (" + paseoClient.provider() + ")",
-                        () -> paseoClient.query(paseoPrompt, systemPrompt, List.of(), timeoutSeconds, abortFlag));
+                PaseoDaemonClient.QueryResult paseoResult = AIRequestQueue.run("Paseo (" + paseoClient.provider() + ")",
+                        () -> paseoClient.query(paseoPrompt, systemPrompt, List.of(), timeoutSeconds, abortFlag, null));
+                String raw = paseoResult.answer();
                 raw = linkTopicTimestamps(raw, history.logs, history.eventIds, exportRoomId);
                 String answer = appendMessageLink(raw, exportRoomId, firstEventId, "Paseo", paseoClient.provider());
                 if (footer != null && !footer.isEmpty()) answer = answer + "\n\n" + footer;
-                matrixClient.sendMarkdownWithEventId(responseRoomId, answer, threadExtraContent.get());
+                java.util.Map<String, Object> extra = attachPaseoAgentId(threadExtraContent.get(), paseoResult.agentId());
+                matrixClient.sendMarkdownWithEventId(responseRoomId, answer, extra);
                 return;
             } catch (Exception e) {
                 if (abortFlag != null && abortFlag.get()) return;
@@ -915,6 +943,47 @@ public class AIService {
             }
         }
 
+    }
+
+    /**
+     * Tries to continue the Paseo session that produced a replied-to bot output.
+     * Sends only the follow-up question; the session already holds the original
+     * history and image context. Returns false on any failure so the caller can
+     * fall back to the normal full-history query paths.
+     */
+    public boolean tryPaseoFollowUp(String responseRoomId, String exportRoomId, String startEventId, String endEventId,
+            boolean filtered, ZoneId zoneId, String paseoAgentId, String question,
+            java.util.concurrent.atomic.AtomicBoolean abortFlag) {
+        if (paseoClient == null || paseoAgentId == null || paseoAgentId.isBlank()) return false;
+        if (abortFlag != null && abortFlag.get()) return true;
+        try {
+            java.util.Map<String, Object> botContext = buildHistoryContext(exportRoomId, startEventId, endEventId,
+                    filtered, zoneId);
+            botContext.put("paseoAgentId", paseoAgentId);
+            java.util.Map<String, Object> extra = new java.util.HashMap<>();
+            extra.put("ai.matrixrobobot.context", botContext);
+            threadExtraContent.set(extra);
+
+            PaseoDaemonClient.QueryResult result = AIRequestQueue.run("Paseo (" + paseoClient.provider() + ")",
+                    () -> paseoClient.query(buildPaseoFollowUpPrompt(question), null, List.of(),
+                            AI_TIMEOUT_SECONDS, abortFlag, paseoAgentId));
+            String answer = appendMessageLink(result.answer(), exportRoomId, startEventId, "Paseo",
+                    paseoClient.provider());
+            attachPaseoAgentId(threadExtraContent.get(),
+                    result.agentId() != null ? result.agentId() : paseoAgentId);
+            new MatrixClient(client, mapper, homeserver, accessToken)
+                    .sendMarkdownWithEventId(responseRoomId, answer, threadExtraContent.get());
+            return true;
+        } catch (Exception e) {
+            if (abortFlag != null && abortFlag.get()) return true;
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+                return true;
+            }
+            System.out.println("Paseo follow-up (" + paseoClient.provider() + ") failed for agent "
+                    + paseoAgentId + ": " + (e.getMessage() == null ? e.toString() : e.getMessage()));
+            return false;
+        }
     }
 
     private void performAIQueryWithUserFilter(String responseRoomId, String exportRoomId, RoomHistoryManager.ChatLogsResult history,

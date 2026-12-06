@@ -7,12 +7,17 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
 
 class AIServiceTest {
 
@@ -45,6 +50,71 @@ class AIServiceTest {
                         + instruction + "\n\n[history image]",
                 service.buildPrompt("What is shown?", List.of("[history image]"), AIService.Prompts.ASK_PREFIX,
                         instruction));
+    }
+
+    @Test
+    void attachPaseoAgentIdAddsToExistingHistoryContext() {
+        java.util.Map<String, Object> ctx = AIService.buildHistoryContext("!room:x", "$a", "$b", false, null);
+        java.util.Map<String, Object> extra = new HashMap<>();
+        extra.put("ai.matrixrobobot.context", ctx);
+
+        java.util.Map<String, Object> out = AIService.attachPaseoAgentId(extra, "agent-1");
+
+        assertTrue(out == extra);
+        assertEquals("agent-1", ctx.get("paseoAgentId"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void attachPaseoAgentIdCreatesContextWhenAbsent() {
+        java.util.Map<String, Object> extra = new HashMap<>();
+
+        java.util.Map<String, Object> out = AIService.attachPaseoAgentId(extra, "agent-2");
+
+        assertTrue(out == extra);
+        Object ctx = extra.get("ai.matrixrobobot.context");
+        assertTrue(ctx instanceof java.util.Map);
+        assertEquals("agent-2", ((java.util.Map<String, Object>) ctx).get("paseoAgentId"));
+
+        java.util.Map<String, Object> created = AIService.attachPaseoAgentId(null, "agent-3");
+        assertEquals("agent-3",
+                ((java.util.Map<String, Object>) created.get("ai.matrixrobobot.context")).get("paseoAgentId"));
+        AIService.threadExtraContent.remove();
+    }
+
+    @Test
+    void attachPaseoAgentIdIgnoresBlankAgentId() {
+        java.util.Map<String, Object> ctx = AIService.buildHistoryContext("!room:x", "$a", "$b", false, null);
+        java.util.Map<String, Object> extra = new HashMap<>();
+        extra.put("ai.matrixrobobot.context", ctx);
+
+        AIService.attachPaseoAgentId(extra, " ");
+        AIService.attachPaseoAgentId(extra, null);
+
+        assertFalse(ctx.containsKey("paseoAgentId"));
+    }
+
+    @Test
+    void paseoFollowUpPromptIsQuestionOnlyWithJsonInstruction() {
+        assertEquals("'What about the second one?'\n\nReply only with a JSON object {\"answer\": \"...\"}.",
+                AIService.buildPaseoFollowUpPrompt("What about the second one?"));
+    }
+
+    @Test
+    void paseoBridgeResultParsesAgentIdWhenPresentAndToleratesAbsence() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode withAgent = mapper.readTree("{\"answer\":\"hi\",\"agentId\":\"a1\"}");
+        PaseoDaemonClient.QueryResult r1 = PaseoDaemonClient.parseBridgeResult(withAgent);
+        assertEquals("hi", r1.answer());
+        assertEquals("a1", r1.agentId());
+
+        JsonNode withoutAgent = mapper.readTree("{\"answer\":\"hi\"}");
+        PaseoDaemonClient.QueryResult r2 = PaseoDaemonClient.parseBridgeResult(withoutAgent);
+        assertEquals("hi", r2.answer());
+        assertNull(r2.agentId());
+
+        JsonNode blankAnswer = mapper.readTree("{\"answer\":\"  \",\"agentId\":\"a1\"}");
+        assertThrows(IOException.class, () -> PaseoDaemonClient.parseBridgeResult(blankAnswer));
     }
 
     @Test

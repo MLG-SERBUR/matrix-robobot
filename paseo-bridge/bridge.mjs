@@ -131,7 +131,7 @@ export async function runPaseoBridge(request, deps = {}) {
   });
 
   let workspace = null;
-  let createdAgent = null;
+  let activeAgent = null;
   let runningAgent = null;
   let prunePromise = null;
   let closePromise = null;
@@ -139,13 +139,13 @@ export async function runPaseoBridge(request, deps = {}) {
 
   const pruneOnce = () => {
     if (!prunePromise) {
-      const workspaceId = workspace?.id || createdAgent?.workspaceId;
-      if (!workspaceId || !createdAgent) {
+      const workspaceId = workspace?.id || activeAgent?.workspaceId;
+      if (!workspaceId || !activeAgent) {
         prunePromise = Promise.resolve();
       } else {
         prunePromise = pruneOlderWorkspaceTabs(client, {
           workspaceId,
-          keepAgentId: createdAgent.id,
+          keepAgentId: activeAgent.id,
           maxTabs,
           logger: { error: logError },
         }).catch((error) => {
@@ -194,56 +194,79 @@ export async function runPaseoBridge(request, deps = {}) {
   try {
     await client.connect();
     workspace = await client.workspaces.open({ cwd: request.cwd || process.cwd() });
-    createdAgent = await workspace.agents.create({
-      config: {
-        provider: request.provider,
-        systemPrompt: request.systemPrompt || "",
-        options: {
-          permission: {
-            // read bypasses .gitignore/.ignore (direct path), so keep it
-            // scoped to cached images; exact dir entry needed for listing.
-            read: { "*": "deny", "data/matrix-images": "allow", "data/matrix-images/**": "allow", "**/data/matrix-images": "allow", "**/data/matrix-images/**": "allow" },
-            list: { "*": "deny", "data/matrix-images": "allow", "data/matrix-images/**": "allow", "**/data/matrix-images": "allow", "**/data/matrix-images/**": "allow" },
-            // glob/grep run ripgrep, which honors .gitignore/.ignore, so
-            // "*" is safe: ignored files (config.json, rest of data/) stay
-            // invisible. grep permission checks the regex pattern itself,
-            // so a path-scoped allow would block every real search.
-            glob: "allow",
-            grep: "allow",
-            edit: "deny",
-            bash: "deny",
-            task: "deny",
-            external_directory: "deny",
-            lsp: "deny",
-            skill: { "*": "deny" },
-            todowrite: "allow",
-            question: "deny",
-            webfetch: "deny",
-            websearch: "allow",
-            codesearch: "allow",
-            doom_loop: "deny",
-            repo_clone: "deny",
-            repo_overview: "deny",
+    const resumeAgentId = typeof request.agentId === "string" && request.agentId.trim()
+      ? request.agentId.trim()
+      : null;
+    const isResume = resumeAgentId !== null;
+    if (isResume) {
+      const agentRef = client.agents.ref(resumeAgentId);
+      const refreshed = await agentRef.refresh();
+      const snapshot = refreshed?.agent ?? agentRef.current?.() ?? null;
+      if (!snapshot) {
+        throw new Error(`Paseo session unavailable: agent ${resumeAgentId} not found`);
+      }
+      if (snapshot.archivedAt) {
+        throw new Error(`Paseo session unavailable: agent ${resumeAgentId} is archived`);
+      }
+      if (snapshot.labels?.source !== BRIDGE_SOURCE_LABEL) {
+        throw new Error(`Paseo session unavailable: agent ${resumeAgentId} is not a ${BRIDGE_SOURCE_LABEL} agent`);
+      }
+      if (snapshot.status === "running" || snapshot.status === "initializing") {
+        throw new Error(`Paseo session unavailable: agent ${resumeAgentId} is ${snapshot.status}`);
+      }
+      activeAgent = agentRef;
+    } else {
+      activeAgent = await workspace.agents.create({
+        config: {
+          provider: request.provider,
+          systemPrompt: request.systemPrompt || "",
+          options: {
+            permission: {
+              // read bypasses .gitignore/.ignore (direct path), so keep it
+              // scoped to cached images; exact dir entry needed for listing.
+              read: { "*": "deny", "data/matrix-images": "allow", "data/matrix-images/**": "allow", "**/data/matrix-images": "allow", "**/data/matrix-images/**": "allow" },
+              list: { "*": "deny", "data/matrix-images": "allow", "data/matrix-images/**": "allow", "**/data/matrix-images": "allow", "**/data/matrix-images/**": "allow" },
+              // glob/grep run ripgrep, which honors .gitignore/.ignore, so
+              // "*" is safe: ignored files (config.json, rest of data/) stay
+              // invisible. grep permission checks the regex pattern itself,
+              // so a path-scoped allow would block every real search.
+              glob: "allow",
+              grep: "allow",
+              edit: "deny",
+              bash: "deny",
+              task: "deny",
+              external_directory: "deny",
+              lsp: "deny",
+              skill: { "*": "deny" },
+              todowrite: "allow",
+              question: "deny",
+              webfetch: "deny",
+              websearch: "allow",
+              codesearch: "allow",
+              doom_loop: "deny",
+              repo_clone: "deny",
+              repo_overview: "deny",
+            },
           },
         },
-      },
-      prompt: request.prompt,
-      outputSchema: {
-        type: "object",
-        properties: { answer: { type: "string" } },
-        required: ["answer"],
-        additionalProperties: false,
-      },
-      labels: { source: BRIDGE_SOURCE_LABEL },
-    });
-    runningAgent = createdAgent;
+        prompt: request.prompt,
+        outputSchema: {
+          type: "object",
+          properties: { answer: { type: "string" } },
+          required: ["answer"],
+          additionalProperties: false,
+        },
+        labels: { source: BRIDGE_SOURCE_LABEL },
+      });
+    }
+    runningAgent = activeAgent;
 
     let reportUsageLimit;
     const usageLimitFailure = new Promise((resolve) => {
       reportUsageLimit = (message) => resolve({ type: "usage_limit", message });
     });
 
-    const timeline = createdAgent.timeline.subscribe(({ event }) => {
+    const timeline = activeAgent.timeline.subscribe(({ event }) => {
       const message = extractErrorMessage(event);
       if (isUsageLimitError(message)) reportUsageLimit(message);
     });
@@ -251,10 +274,16 @@ export async function runPaseoBridge(request, deps = {}) {
     let result;
     try {
       await timeline.ready;
-      const recent = await createdAgent.timeline.refetch({ direction: "tail", limit: 100 });
-      const missedUsageLimit = recent.entries.find(({ item }) =>
-        item?.type === "error" && isUsageLimitError(item.message));
-      if (missedUsageLimit) reportUsageLimit(missedUsageLimit.item.message);
+      if (isResume) {
+        // Subscription live before send; no tail refetch — past turns carry
+        // no usage-limit signal for this one.
+        await activeAgent.send(request.prompt);
+      } else {
+        const recent = await activeAgent.timeline.refetch({ direction: "tail", limit: 100 });
+        const missedUsageLimit = recent.entries.find(({ item }) =>
+          item?.type === "error" && isUsageLimitError(item.message));
+        if (missedUsageLimit) reportUsageLimit(missedUsageLimit.item.message);
+      }
 
       const timeoutMs = typeof request.timeoutMs === "number" && request.timeoutMs > 10000
         ? request.timeoutMs - 5000
@@ -262,7 +291,7 @@ export async function runPaseoBridge(request, deps = {}) {
 
       while (true) {
         const outcome = await Promise.race([
-          createdAgent.waitForFinish(timeoutMs).then((finished) => ({ type: "result", finished })),
+          activeAgent.waitForFinish(timeoutMs).then((finished) => ({ type: "result", finished })),
           usageLimitFailure,
         ]);
 
@@ -297,14 +326,25 @@ export async function runPaseoBridge(request, deps = {}) {
     if (result.status !== "idle" || !result.lastMessage) {
       throw new Error(result.error || `Paseo turn ended with status ${result.status}`);
     }
-    const parsed = JSON.parse(result.lastMessage);
-    if (typeof parsed.answer !== "string" || !parsed.answer.trim()) {
-      throw new Error("Paseo returned no schema answer");
+    let answer = null;
+    try {
+      const parsed = JSON.parse(result.lastMessage);
+      if (typeof parsed.answer === "string" && parsed.answer.trim()) {
+        answer = parsed.answer;
+      }
+    } catch {}
+    if (!answer) {
+      // Resumed turns have no outputSchema; providers may answer plain text.
+      if (typeof result.lastMessage === "string" && result.lastMessage.trim()) {
+        answer = result.lastMessage.trim();
+      } else {
+        throw new Error("Paseo returned no schema answer");
+      }
     }
 
     await pruneOnce();
-    stdout.write(JSON.stringify({ answer: parsed.answer }) + "\n");
-    return { ok: true, answer: parsed.answer };
+    stdout.write(JSON.stringify({ answer, agentId: activeAgent.id }) + "\n");
+    return { ok: true, answer, agentId: activeAgent.id };
   } catch (error) {
     const message = error?.message || String(error);
     logError(message);

@@ -46,7 +46,58 @@ function createFakeClient({
   const archivedIds = [];
   const listCalls = [];
   const createCalls = [];
+  const refCalls = [];
+  const sendCalls = [];
+  let refetchCalls = 0;
   let closed = false;
+
+  function buildHandle(initialSnapshot) {
+    let cur = initialSnapshot;
+    const snapId = initialSnapshot?.id;
+    return {
+      id: snapId,
+      workspaceId: initialSnapshot?.workspaceId ?? null,
+      timeline: {
+        subscribe(handler) {
+          const sub = {
+            ready: Promise.resolve().then(() => {
+              for (const event of timelineEvents) {
+                handler(event);
+              }
+            }),
+            async release() {},
+          };
+          return sub;
+        },
+        async refetch() {
+          refetchCalls += 1;
+          return { entries: refetchEntries };
+        },
+      },
+      current: () => cur,
+      async refresh() {
+        cur = agents.find((a) => a.id === snapId) ?? null;
+        return { agent: cur };
+      },
+      async send(text) {
+        sendCalls.push({ id: snapId, text });
+      },
+      async waitForFinish(timeoutMs) {
+        if (waitForFinish) {
+          return waitForFinish(timeoutMs, cur ?? initialSnapshot);
+        }
+        if (cur) cur.status = "idle";
+        return {
+          status: "idle",
+          lastMessage: JSON.stringify({ answer: "ok" }),
+        };
+      },
+      async archive() {
+        archivedIds.push(snapId);
+        if (cur) cur.archivedAt = "2026-11-28T01:05:00.000Z";
+      },
+    };
+  }
 
   const client = {
     calls: { create: createCalls },
@@ -71,40 +122,7 @@ function createFakeClient({
               if (includeCreatedInList) {
                 agents.push(snapshot);
               }
-              return {
-                id: createdAgentId,
-                workspaceId,
-                timeline: {
-                  subscribe(handler) {
-                    const sub = {
-                      ready: Promise.resolve().then(() => {
-                        for (const event of timelineEvents) {
-                          handler(event);
-                        }
-                      }),
-                      async release() {},
-                    };
-                    return sub;
-                  },
-                  async refetch() {
-                    return { entries: refetchEntries };
-                  },
-                },
-                async waitForFinish(timeoutMs) {
-                  if (waitForFinish) {
-                    return waitForFinish(timeoutMs, snapshot);
-                  }
-                  snapshot.status = "idle";
-                  return {
-                    status: "idle",
-                    lastMessage: JSON.stringify({ answer: "ok" }),
-                  };
-                },
-                async archive() {
-                  archivedIds.push(createdAgentId);
-                  snapshot.archivedAt = "2026-11-28T01:05:00.000Z";
-                },
-              };
+              return buildHandle(snapshot);
             },
           },
         };
@@ -140,19 +158,18 @@ function createFakeClient({
       },
       ref(agentOrId) {
         const id = typeof agentOrId === "string" ? agentOrId : agentOrId.id;
-        return {
-          id,
-          async archive() {
-            if (archiveErrorForIds.has(id)) {
-              throw new Error(`archive failed for ${id}`);
-            }
-            archivedIds.push(id);
-            const target = agents.find((a) => a.id === id);
-            if (target) {
-              target.archivedAt = "2026-11-28T01:05:00.000Z";
-            }
-          },
+        refCalls.push(id);
+        const found = agents.find((a) => a.id === id)
+          ?? makeAgentSnapshot({ id, workspaceId, labels: {} });
+        const handle = buildHandle(found);
+        const baseArchive = handle.archive;
+        handle.archive = async () => {
+          if (archiveErrorForIds.has(id)) {
+            throw new Error(`archive failed for ${id}`);
+          }
+          await baseArchive();
         };
+        return handle;
       },
     },
   };
@@ -162,6 +179,9 @@ function createFakeClient({
     agents,
     archivedIds,
     listCalls,
+    refCalls,
+    sendCalls,
+    refetchCount: () => refetchCalls,
     isClosed: () => closed,
   };
 }
@@ -311,7 +331,7 @@ test("runPaseoBridge keeps newly created tab active on success and does not arch
   );
 
   assert.equal(outcome.ok, true);
-  assert.deepEqual(JSON.parse(stdout.toString()), { answer: "ok" });
+  assert.deepEqual(JSON.parse(stdout.toString()), { answer: "ok", agentId: "bot-5" });
   assert.equal(stderr.toString(), "");
   assert.deepEqual(fake.archivedIds, []);
   assert.deepEqual(stoppedIds, []);
@@ -350,7 +370,7 @@ test("runPaseoBridge keeps newly created tab active on success and archives olde
   );
 
   assert.equal(outcome.ok, true);
-  assert.deepEqual(JSON.parse(stdout.toString()), { answer: "ok" });
+  assert.deepEqual(JSON.parse(stdout.toString()), { answer: "ok", agentId: "bot-7" });
   assert.deepEqual(fake.archivedIds, ["bot-1", "bot-2"]);
   assert.equal(fake.agents.find((a) => a.id === "bot-7")?.archivedAt, null);
 });
@@ -375,7 +395,7 @@ test("runPaseoBridge still returns answer when tab pruning fails", async () => {
   );
 
   assert.equal(outcome.ok, true);
-  assert.deepEqual(JSON.parse(stdout.toString()), { answer: "ok" });
+  assert.deepEqual(JSON.parse(stdout.toString()), { answer: "ok", agentId: "bot-new" });
   assert.match(stderr.toString(), /Failed to prune older Paseo tabs/);
 });
 
@@ -509,4 +529,186 @@ test("runPaseoBridge keeps tab active on SIGTERM, stops running turn, prunes old
   assert.equal(fake.agents.find((a) => a.id === "bot-6")?.archivedAt, null);
   assert.equal(fake.isClosed(), true);
   assert.equal(MAX_ACTIVE_WORKSPACE_TABS, 5);
+});
+
+test("runPaseoBridge resumes existing agent by id without creating, sends prompt, returns agentId, prunes older tabs", async () => {
+  const existingAgents = [1, 2, 3, 4, 5, 6].map((n) =>
+    makeAgentSnapshot({
+      id: `bot-${n}`,
+      createdAt: `2026-11-28T00:0${n}:00.000Z`,
+    }));
+  const fake = createFakeClient({ existingAgents });
+  const stdout = createBufferWriter();
+  const stderr = createBufferWriter();
+  const stoppedIds = [];
+
+  const outcome = await runPaseoBridge(
+    { provider: "opencode/hy4-flash-free", prompt: "What about the second one?", agentId: "bot-6" },
+    {
+      createClient: () => fake.client,
+      stopAgent: async (id) => { stoppedIds.push(id); },
+      stdout,
+      stderr,
+      signalTarget: new EventEmitter(),
+    },
+  );
+
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.agentId, "bot-6");
+  assert.deepEqual(JSON.parse(stdout.toString()), { answer: "ok", agentId: "bot-6" });
+  assert.equal(fake.client.calls.create.length, 0);
+  assert.equal(fake.refCalls[0], "bot-6");
+  assert.deepEqual(fake.sendCalls, [{ id: "bot-6", text: "What about the second one?" }]);
+  assert.equal(fake.refetchCount(), 0);
+  assert.deepEqual(fake.archivedIds, ["bot-1"]);
+  assert.equal(fake.agents.find((a) => a.id === "bot-6")?.archivedAt, null);
+  assert.deepEqual(stoppedIds, []);
+  assert.equal(stderr.toString(), "");
+});
+
+test("runPaseoBridge resume accepts plain-text lastMessage as answer", async () => {
+  const existingAgents = [
+    makeAgentSnapshot({ id: "bot-1", createdAt: "2026-11-28T00:01:00.000Z" }),
+  ];
+  const fake = createFakeClient({
+    existingAgents,
+    waitForFinish: async () => ({ status: "idle", lastMessage: "plain text answer" }),
+  });
+  const stdout = createBufferWriter();
+  const stderr = createBufferWriter();
+
+  const outcome = await runPaseoBridge(
+    { provider: "opencode/hy4-flash-free", prompt: "Follow up?", agentId: "bot-1" },
+    {
+      createClient: () => fake.client,
+      stopAgent: async () => {},
+      stdout,
+      stderr,
+      signalTarget: new EventEmitter(),
+    },
+  );
+
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.answer, "plain text answer");
+  assert.deepEqual(JSON.parse(stdout.toString()), { answer: "plain text answer", agentId: "bot-1" });
+  assert.equal(fake.client.calls.create.length, 0);
+});
+
+test("runPaseoBridge resume rejects archived agent without creating or sending", async () => {
+  const existingAgents = [
+    makeAgentSnapshot({
+      id: "bot-archived",
+      createdAt: "2026-11-28T00:01:00.000Z",
+      archivedAt: "2026-11-28T01:00:00.000Z",
+    }),
+  ];
+  const fake = createFakeClient({ existingAgents });
+  const stdout = createBufferWriter();
+  const stderr = createBufferWriter();
+
+  const outcome = await runPaseoBridge(
+    { provider: "opencode/hy4-flash-free", prompt: "Follow up?", agentId: "bot-archived" },
+    {
+      createClient: () => fake.client,
+      stopAgent: async () => {},
+      stdout,
+      stderr,
+      signalTarget: new EventEmitter(),
+    },
+  );
+
+  assert.equal(outcome.ok, false);
+  assert.match(stderr.toString(), /session unavailable: agent bot-archived is archived/);
+  assert.equal(fake.client.calls.create.length, 0);
+  assert.deepEqual(fake.sendCalls, []);
+  assert.equal(stdout.toString(), "");
+});
+
+test("runPaseoBridge resume rejects running agent without creating or sending", async () => {
+  const existingAgents = [
+    makeAgentSnapshot({
+      id: "bot-running",
+      createdAt: "2026-11-28T00:01:00.000Z",
+      status: "running",
+    }),
+  ];
+  const fake = createFakeClient({ existingAgents });
+  const stdout = createBufferWriter();
+  const stderr = createBufferWriter();
+
+  const outcome = await runPaseoBridge(
+    { provider: "opencode/hy4-flash-free", prompt: "Follow up?", agentId: "bot-running" },
+    {
+      createClient: () => fake.client,
+      stopAgent: async () => {},
+      stdout,
+      stderr,
+      signalTarget: new EventEmitter(),
+    },
+  );
+
+  assert.equal(outcome.ok, false);
+  assert.match(stderr.toString(), /session unavailable: agent bot-running is running/);
+  assert.equal(fake.client.calls.create.length, 0);
+  assert.deepEqual(fake.sendCalls, []);
+});
+
+test("runPaseoBridge resume rejects unknown agent without creating or sending", async () => {
+  const fake = createFakeClient({ existingAgents: [] });
+  const stdout = createBufferWriter();
+  const stderr = createBufferWriter();
+
+  const outcome = await runPaseoBridge(
+    { provider: "opencode/hy4-flash-free", prompt: "Follow up?", agentId: "missing-agent" },
+    {
+      createClient: () => fake.client,
+      stopAgent: async () => {},
+      stdout,
+      stderr,
+      signalTarget: new EventEmitter(),
+    },
+  );
+
+  assert.equal(outcome.ok, false);
+  assert.match(stderr.toString(), /session unavailable: agent missing-agent not found/);
+  assert.equal(fake.client.calls.create.length, 0);
+  assert.deepEqual(fake.sendCalls, []);
+});
+
+test("runPaseoBridge stops resumed turn on usage limit without archiving resumed tab", async () => {
+  const existingAgents = [1, 2, 3, 4, 5, 6].map((n) =>
+    makeAgentSnapshot({
+      id: `bot-${n}`,
+      createdAt: `2026-11-28T00:0${n}:00.000Z`,
+    }));
+  const fake = createFakeClient({
+    existingAgents,
+    timelineEvents: [{ event: { type: "error", error: "Free usage exceeded" } }],
+    waitForFinish: () => new Promise(() => {}),
+  });
+  const stdout = createBufferWriter();
+  const stderr = createBufferWriter();
+  const stoppedIds = [];
+
+  const outcome = await runPaseoBridge(
+    { provider: "opencode/hy4-flash-free", prompt: "Follow up?", agentId: "bot-6" },
+    {
+      createClient: () => fake.client,
+      stopAgent: async (id) => {
+        stoppedIds.push(id);
+        const target = fake.agents.find((a) => a.id === id);
+        if (target) target.status = "idle";
+      },
+      stdout,
+      stderr,
+      signalTarget: new EventEmitter(),
+    },
+  );
+
+  assert.equal(outcome.ok, false);
+  assert.deepEqual(stoppedIds, ["bot-6"]);
+  assert.deepEqual(fake.sendCalls, [{ id: "bot-6", text: "Follow up?" }]);
+  assert.deepEqual(fake.archivedIds, ["bot-1"]);
+  assert.equal(fake.agents.find((a) => a.id === "bot-6")?.archivedAt, null);
+  assert.equal(stdout.toString(), "");
 });
