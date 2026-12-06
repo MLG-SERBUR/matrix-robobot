@@ -37,7 +37,8 @@ public class AIService {
     private static final String PASEO_IMAGE_HISTORY_INSTRUCTION =
             "Image messages in history may include cached file paths like [image file=data/matrix-images/...]. "
                     + "Open those files as needed to clarify what is being discussed, particularly for topics "
-                    + "relevant to the request; do not guess from placeholders.";
+                    + "relevant to the request; do not guess from placeholders. Sometimes many pictures are "
+                    + "shared as showing progress of a project.";
 
     protected static final long STATUS_UPDATE_INTERVAL_MS = 5000; // 5 seconds
     protected final HttpClient client;
