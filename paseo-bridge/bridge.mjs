@@ -200,21 +200,27 @@ export async function runPaseoBridge(request, deps = {}) {
         systemPrompt: request.systemPrompt || "",
         options: {
           permission: {
-            read: { "*": "deny", "data/matrix-images/**": "allow", "**/data/matrix-images/**": "allow" },
-            list: { "*": "deny", "data/matrix-images/**": "allow", "**/data/matrix-images/**": "allow" },
-            glob: { "*": "deny", "data/matrix-images/**": "allow", "**/data/matrix-images/**": "allow" },
-            grep: { "*": "deny", "data/matrix-images/**": "allow", "**/data/matrix-images/**": "allow" },
+            // read bypasses .gitignore/.ignore (direct path), so keep it
+            // scoped to cached images; exact dir entry needed for listing.
+            read: { "*": "deny", "data/matrix-images": "allow", "data/matrix-images/**": "allow", "**/data/matrix-images": "allow", "**/data/matrix-images/**": "allow" },
+            list: { "*": "deny", "data/matrix-images": "allow", "data/matrix-images/**": "allow", "**/data/matrix-images": "allow", "**/data/matrix-images/**": "allow" },
+            // glob/grep run ripgrep, which honors .gitignore/.ignore, so
+            // "*" is safe: ignored files (config.json, rest of data/) stay
+            // invisible. grep permission checks the regex pattern itself,
+            // so a path-scoped allow would block every real search.
+            glob: "allow",
+            grep: "allow",
             edit: "deny",
             bash: "deny",
             task: "deny",
             external_directory: "deny",
             lsp: "deny",
             skill: { "*": "deny" },
-            todowrite: "deny",
+            todowrite: "allow",
             question: "deny",
             webfetch: "deny",
             websearch: "allow",
-            codesearch: "deny",
+            codesearch: "allow",
             doom_loop: "deny",
             repo_clone: "deny",
             repo_overview: "deny",

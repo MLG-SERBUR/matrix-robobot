@@ -319,7 +319,10 @@ test("runPaseoBridge keeps newly created tab active on success and does not arch
   assert.equal(signalTarget.listenerCount("SIGTERM"), 0);
   assert.equal(signalTarget.listenerCount("SIGINT"), 0);
   assert.equal(fake.client.calls.create[0].images, undefined);
-  assert.deepEqual(fake.client.calls.create[0].config.options.permission.read, { "*": "deny", "data/matrix-images/**": "allow", "**/data/matrix-images/**": "allow" });
+  assert.deepEqual(fake.client.calls.create[0].config.options.permission.read, { "*": "deny", "data/matrix-images": "allow", "data/matrix-images/**": "allow", "**/data/matrix-images": "allow", "**/data/matrix-images/**": "allow" });
+  assert.equal(fake.client.calls.create[0].config.options.permission.glob, "allow");
+  assert.equal(fake.client.calls.create[0].config.options.permission.grep, "allow");
+  assert.equal(fake.client.calls.create[0].config.options.permission.codesearch, "allow");
 });
 
 test("runPaseoBridge keeps newly created tab active on success and archives older tabs beyond 5", async () => {

@@ -1,0 +1,7 @@
+# ripgrep only (.gitignore still hides data/ from git):
+# un-ignore cached Matrix images so opencode glob/grep can find them,
+# while keeping the rest of data/ invisible to ripgrep.
+!data/
+data/*
+!data/matrix-images/
+!data/matrix-images/**
