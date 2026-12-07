@@ -157,7 +157,10 @@ public final class MatrixImageCache {
                 .build();
         HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
         if (response.statusCode() != 200) {
-            throw new IOException("Matrix media returned HTTP " + response.statusCode());
+            String body = response.body() == null ? "" : new String(response.body(), StandardCharsets.UTF_8).trim();
+            if (body.length() > 500) body = body.substring(0, 500);
+            throw new IOException("Matrix media returned HTTP " + response.statusCode()
+                    + (body.isEmpty() ? "" : ": " + body));
         }
         byte[] data = response.body();
         if (data == null || data.length == 0 || data.length > MAX_IMAGE_SIZE) {
