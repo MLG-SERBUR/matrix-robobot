@@ -19,7 +19,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 
 public final class MatrixImageCache {
-    static final long MAX_IMAGE_SIZE = 5 * 1024 * 1024;
+    // 25 MB: full-size download fallback (no thumbnail) legitimately exceeds thumbnail-sized caps.
+    static final long MAX_IMAGE_SIZE = 25 * 1024 * 1024;
     static final String CACHE_ROOT = "data/matrix-images";
 
     private final HttpClient httpClient;
@@ -185,7 +186,7 @@ public final class MatrixImageCache {
             }
             byte[] data = response.body();
             if (data == null || data.length == 0 || data.length > MAX_IMAGE_SIZE) {
-                failures.add("Matrix image is empty or exceeds the 5 MB limit");
+                failures.add("Matrix image is empty or exceeds the size limit");
                 continue;
             }
             return data;

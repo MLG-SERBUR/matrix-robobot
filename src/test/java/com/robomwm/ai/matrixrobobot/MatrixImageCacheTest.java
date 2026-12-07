@@ -21,7 +21,10 @@ class MatrixImageCacheTest {
 
     @Test
     void fallsBackToDownloadWhenThumbnailMissing() throws Exception {
-        byte[] png = new byte[] { (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3 };
+        // >5 MB on purpose: full-size downloads legitimately exceed old thumbnail cap.
+        byte[] png = new byte[6 * 1024 * 1024];
+        byte[] magic = new byte[] { (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+        System.arraycopy(magic, 0, png, 0, magic.length);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/_matrix/client/v1/media/", exchange -> {
             byte[] body;
