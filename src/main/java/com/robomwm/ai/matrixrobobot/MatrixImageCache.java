@@ -141,32 +141,56 @@ public final class MatrixImageCache {
         return rootDir.resolve(sanitize(roomId)).resolve(sanitize(eventId) + "." + extensionForUrl(imageUrl));
     }
 
+    /** Deletes cached files not modified within maxAge. Startup-only; on-demand misses re-download. */
+    public void pruneOlderThan(java.time.Duration maxAge) {
+        if (!Files.isDirectory(rootDir)) return;
+        long cutoff = System.currentTimeMillis() - maxAge.toMillis();
+        try (var stream = Files.walk(rootDir)) {
+            stream.filter(Files::isRegularFile).forEach(path -> {
+                try {
+                    if (Files.getLastModifiedTime(path).toMillis() < cutoff) Files.deleteIfExists(path);
+                } catch (IOException e) {
+                    System.err.println("Could not prune cached image " + path + ": " + e.getMessage());
+                }
+            });
+        } catch (IOException e) {
+            System.err.println("Could not prune old cached images: " + e.getMessage());
+        }
+    }
+
     private byte[] downloadThumbnail(String matrixUrl) throws IOException, InterruptedException {
         if (matrixUrl == null || !matrixUrl.startsWith("mxc://")) throw new IOException("Unsupported Matrix media URL");
         String[] parts = matrixUrl.substring(6).split("/", 2);
         if (parts.length != 2) throw new IOException("Invalid mxc URL");
         String base = homeserverUrl.endsWith("/") ? homeserverUrl.substring(0, homeserverUrl.length() - 1) : homeserverUrl;
-        String url = base + "/_matrix/client/v1/media/thumbnail/" + parts[0] + "/" + parts[1]
-                + "?width=640&height=480&method=scale";
-
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .header("Authorization", "Bearer " + accessToken)
-                .timeout(java.time.Duration.ofSeconds(30))
-                .GET()
-                .build();
-        HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
-        if (response.statusCode() != 200) {
-            String body = response.body() == null ? "" : new String(response.body(), StandardCharsets.UTF_8).trim();
-            if (body.length() > 500) body = body.substring(0, 500);
-            throw new IOException("Matrix media returned HTTP " + response.statusCode()
-                    + (body.isEmpty() ? "" : ": " + body));
+        // ponytail: thumbnail first (small); servers without one (400/404) fall back to full download.
+        String[] paths = {
+                "/_matrix/client/v1/media/thumbnail/" + parts[0] + "/" + parts[1] + "?width=640&height=480&method=scale",
+                "/_matrix/client/v1/media/download/" + parts[0] + "/" + parts[1] };
+        java.util.List<String> failures = new java.util.ArrayList<>();
+        for (String path : paths) {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(base + path))
+                    .header("Authorization", "Bearer " + accessToken)
+                    .timeout(java.time.Duration.ofSeconds(30))
+                    .GET()
+                    .build();
+            HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            if (response.statusCode() != 200) {
+                String body = response.body() == null ? "" : new String(response.body(), StandardCharsets.UTF_8).trim();
+                if (body.length() > 500) body = body.substring(0, 500);
+                failures.add("Matrix media returned HTTP " + response.statusCode()
+                        + (body.isEmpty() ? "" : ": " + body));
+                continue;
+            }
+            byte[] data = response.body();
+            if (data == null || data.length == 0 || data.length > MAX_IMAGE_SIZE) {
+                failures.add("Matrix image is empty or exceeds the 5 MB limit");
+                continue;
+            }
+            return data;
         }
-        byte[] data = response.body();
-        if (data == null || data.length == 0 || data.length > MAX_IMAGE_SIZE) {
-            throw new IOException("Matrix image is empty or exceeds the 5 MB limit");
-        }
-        return data;
+        throw new IOException(String.join("; download fallback also failed: ", failures));
     }
 
     static String sanitize(String value) {

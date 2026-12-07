@@ -154,6 +154,7 @@ public class MatrixRobobot {
         Path syncCheckpoint = Paths.get("data", "matrix-sync-checkpoint.json");
         String since = loadSyncCheckpoint(syncCheckpoint, mapper, url, config.exportRoomId);
         if (since == null) historyManager.clearSyncedExportEvents();
+        matrixImageCache.pruneOlderThan(Duration.ofDays(14));
         historyManager.prefetchStoredExportImages(config.exportRoomId, matrixImageCache);
         System.out.println(since == null
                 ? "Starting /sync loop (establishing export log from current timeline)"
