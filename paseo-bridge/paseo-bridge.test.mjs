@@ -343,6 +343,7 @@ test("runPaseoBridge keeps newly created tab active on success and does not arch
   assert.equal(fake.client.calls.create[0].config.options.permission.glob, "allow");
   assert.equal(fake.client.calls.create[0].config.options.permission.grep, "allow");
   assert.equal(fake.client.calls.create[0].config.options.permission.codesearch, "allow");
+  assert.deepEqual(fake.client.calls.create[0].config.options.permission.skill, { "*": "deny" });
 });
 
 test("runPaseoBridge keeps newly created tab active on success and archives older tabs beyond 5", async () => {
