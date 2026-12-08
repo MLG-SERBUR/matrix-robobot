@@ -27,5 +27,6 @@
   "cloudflareModels": ["@cf/openai/gpt-oss-120b"],
   "ollamaModels": ["beam", "nemotron-3-ultra", "gpt-oss:120b", "gemma4:31b"],
   "sambaNovaModels": ["DeepSeek-V3.1", "gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"],
-  "paseoProvider": "opencode/hy4-flash-free"
+  "paseoProvider": "opencode/hy4-flash-free",
+  "imageSummaryModels": ["groq:qwen/qwen3.8-27b"]
 }

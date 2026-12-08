@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -14,6 +15,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
@@ -60,6 +62,57 @@ class MatrixImageCacheTest {
                 assertEquals((byte) 0x89, Files.readAllBytes(files.get(0))[0]);
             }
         } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void freshDownloadEnqueuesSummaryAndCacheHitDoesNot() throws Exception {
+        byte[] png = new byte[] { (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3 };
+        AtomicInteger summaryHits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/_matrix/client/v1/media/", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+            exchange.sendResponseHeaders(200, png.length);
+            exchange.getResponseBody().write(png);
+            exchange.close();
+        });
+        server.createContext("/summary", exchange -> {
+            summaryHits.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            byte[] body = "{\"choices\":[{\"message\":{\"content\":\"A test image.\"}}]}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        Path dir = Files.createTempDirectory("image-summary-cache-");
+        ImageSummaryService summaries = new ImageSummaryService(HttpClient.newHttpClient(), new ObjectMapper(),
+                List.of(new ImageSummaryService.Target("test",
+                        "http://127.0.0.1:" + server.getAddress().getPort() + "/summary", "key", "m")),
+                dir.resolve("image-summaries.json"));
+        try {
+            MatrixImageCache cache = new MatrixImageCache(HttpClient.newHttpClient(),
+                    "http://127.0.0.1:" + server.getAddress().getPort(), "token", dir.resolve("images"));
+            cache.setSummaryService(summaries);
+
+            cache.placeholder("!room:x", "$ev1", "mxc://example.org/media1");
+            String summary = null;
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (System.currentTimeMillis() < deadline && summary == null) {
+                summary = cache.summaryFor("mxc://example.org/media1");
+                if (summary == null) Thread.sleep(50);
+            }
+            assertEquals("A test image.", summary);
+            assertEquals(1, summaryHits.get());
+
+            cache.placeholder("!room:x", "$ev1", "mxc://example.org/media1");
+            Thread.sleep(300);
+            assertEquals(1, summaryHits.get());
+        } finally {
+            summaries.shutdown();
             server.stop(0);
         }
     }

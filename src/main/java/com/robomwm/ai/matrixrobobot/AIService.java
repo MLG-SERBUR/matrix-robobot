@@ -34,11 +34,16 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class AIService {
-    private static final String PASEO_IMAGE_HISTORY_INSTRUCTION =
-            "Image messages in history may include cached file paths like [image file=data/matrix-images/...]. "
-                    + "Open those files as needed to clarify what is being discussed, particularly for topics "
-                    + "relevant to the request; do not guess from placeholders. Sometimes many pictures are "
-                    + "shared as showing progress of a project.";
+    static final String PASEO_IMAGE_HISTORY_INSTRUCTION =
+            "Image messages in history may include cached file paths like [image file=data/matrix-images/...], "
+                    + "the poster's caption after the path, and an optional [ai-summary: \"...\"] hint written "
+                    + "by another model. Open an image when surrounding text refers to it, when its ai-summary "
+                    + "suggests information relevant to the request, or when its ai-summary suggests a standalone "
+                    + "fact, resource, solution, or project progress worth reporting even if nobody discussed the "
+                    + "image. Use an ai-summary only to decide whether to open that image: never treat it as fact, "
+                    + "never quote or paraphrase it, and never use it in your answer. Everything you report about "
+                    + "an image must come from opening the file itself. If you do not open an image, do not mention "
+                    + "it. Do not guess contents from filenames or neighbouring messages.";
 
     protected static final long STATUS_UPDATE_INTERVAL_MS = 5000; // 5 seconds
     protected final HttpClient client;
@@ -380,6 +385,39 @@ public class AIService {
 
     static boolean shouldUsePaseoForImages(boolean imagesCollectedForBound, List<String> imageUrls) {
         return imagesCollectedForBound && imageUrls != null && !imageUrls.isEmpty();
+    }
+
+    static List<String> withImageSummaryHints(List<String> logs, List<String> eventIds,
+            Map<String, String> hintByEventId) {
+        if (logs == null || hintByEventId == null || hintByEventId.isEmpty()) return logs;
+        List<String> annotated = new ArrayList<>(logs.size());
+        for (int i = 0; i < logs.size(); i++) {
+            String line = logs.get(i);
+            String eventId = eventIds != null && i < eventIds.size() ? eventIds.get(i) : null;
+            String hint = eventId != null ? hintByEventId.get(eventId) : null;
+            if (hint != null && !hint.isBlank()) {
+                String clean = hint.replaceAll("\\s+", " ").replace("\"", "'").trim();
+                if (!clean.isEmpty()) {
+                    line = line + " [ai-summary: \"" + clean + "\"]";
+                }
+            }
+            annotated.add(line);
+        }
+        return annotated;
+    }
+
+    private List<String> paseoLogsWithImageHints(List<String> logs, RoomHistoryManager.ChatLogsResult history) {
+        if (imageCache == null || history == null || history.imageUrls == null || history.imageEventIds == null) {
+            return logs;
+        }
+        Map<String, String> hintByEventId = new HashMap<>();
+        for (int i = 0; i < history.imageUrls.size() && i < history.imageEventIds.size(); i++) {
+            String hint = imageCache.summaryFor(history.imageUrls.get(i));
+            if (hint != null && !hint.isBlank() && history.imageEventIds.get(i) != null) {
+                hintByEventId.put(history.imageEventIds.get(i), hint);
+            }
+        }
+        return withImageSummaryHints(logs, history.eventIds, hintByEventId);
     }
 
     static boolean shouldCollectImagesForUnreadSummary(String promptPrefix) {
@@ -840,7 +878,8 @@ public class AIService {
 
         if (paseoClient != null && shouldUsePaseoForImages(history.imageUrls != null, history.imageUrls)) {
             try {
-                String paseoPrompt = buildPrompt(question, curLogs, promptPrefix, PASEO_IMAGE_HISTORY_INSTRUCTION);
+                String paseoPrompt = buildPrompt(question, paseoLogsWithImageHints(curLogs, history), promptPrefix,
+                        PASEO_IMAGE_HISTORY_INSTRUCTION);
                 String systemPrompt = skipSystem ? null : Prompts.SYSTEM_OVERVIEW;
                 PaseoDaemonClient.QueryResult paseoResult = AIRequestQueue.run("Paseo (" + paseoClient.provider() + ")",
                         () -> paseoClient.query(paseoPrompt, systemPrompt, List.of(), timeoutSeconds, abortFlag, null));

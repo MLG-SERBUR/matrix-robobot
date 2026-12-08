@@ -1,0 +1,240 @@
+package com.robomwm.ai.matrixrobobot;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+
+import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.junit.jupiter.api.Test;
+
+class ImageSummaryServiceTest {
+
+    @Test
+    void cleanSummaryStripsThinkingQuotesAndExtraSentences() {
+        assertEquals("A cat sleeps on a sofa.",
+                ImageSummaryService.cleanSummary("<think>weighing</think>  A cat sleeps on a sofa. It is grey."));
+        assertEquals("A red car on a road.",
+                ImageSummaryService.cleanSummary("\"A red car on a road.\""));
+        assertEquals("Line one line two",
+                ImageSummaryService.cleanSummary("Line one\n  line   two"));
+    }
+
+    @Test
+    void cleanSummaryCapsLength() {
+        String longText = "word ".repeat(100).trim();
+        String cleaned = ImageSummaryService.cleanSummary(longText);
+        assertTrue(cleaned.length() <= ImageSummaryService.MAX_SUMMARY_CHARS, cleaned);
+        assertFalse(cleaned.endsWith(" "));
+    }
+
+    @Test
+    void retryAfterPrefersApiDelayOverBackoff() {
+        assertEquals(0, ImageSummaryService.parseRetryAfterSeconds("0", null));
+        assertEquals(42, ImageSummaryService.parseRetryAfterSeconds("42", null));
+        assertEquals(27, ImageSummaryService.parseRetryAfterSeconds(null,
+                "{\"error\":{\"message\":\"Rate limit reached. Please try again in 26.42s.\"}}"));
+        assertEquals(-1, ImageSummaryService.parseRetryAfterSeconds(null, "nope"));
+
+        assertEquals(Duration.ZERO, ImageSummaryService.retryWait("0", null, 1));
+        assertEquals(Duration.ofSeconds(27), ImageSummaryService.retryWait(null, "try again in 26.42s", 1));
+        assertEquals(Duration.ofSeconds(5), ImageSummaryService.retryWait(null, null, 1));
+        assertEquals(Duration.ofSeconds(15), ImageSummaryService.retryWait(null, null, 2));
+        assertEquals(Duration.ofSeconds(120), ImageSummaryService.retryWait(null, null, 9));
+    }
+
+    @Test
+    void retryableStatuses() {
+        assertTrue(ImageSummaryService.isRetryableStatus(429));
+        assertTrue(ImageSummaryService.isRetryableStatus(500));
+        assertTrue(ImageSummaryService.isRetryableStatus(503));
+        assertFalse(ImageSummaryService.isRetryableStatus(200));
+        assertFalse(ImageSummaryService.isRetryableStatus(400));
+        assertFalse(ImageSummaryService.isRetryableStatus(404));
+    }
+
+    @Test
+    void payloadIsGroqVisionWithThinkingOffAndNoWordCountInstruction() {
+        ImageSummaryService.Target groqQwen = new ImageSummaryService.Target(
+                "groq", "https://api.groq.com/openai/v1/chat/completions", "k", "qwen/qwen3.8-27b");
+        Map<String, Object> payload = ImageSummaryService.buildPayload(groqQwen,
+                "data:image/png;base64,iVBORw0KGgo=");
+        assertEquals("qwen/qwen3.8-27b", payload.get("model"));
+        assertEquals("none", payload.get("reasoning_effort"));
+        assertEquals(80, payload.get("max_tokens"));
+        assertEquals(false, payload.get("stream"));
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> messages = (List<Map<String, Object>>) payload.get("messages");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> content = (List<Map<String, Object>>) messages.get(1).get("content");
+        assertEquals("text", content.get(0).get("type"));
+        String prompt = (String) content.get(0).get("text");
+        assertFalse(prompt.contains("20 words"), prompt);
+        assertFalse(prompt.toLowerCase().contains("prominent"), prompt);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> imageUrl = (Map<String, Object>) content.get(1).get("image_url");
+        assertEquals("data:image/png;base64,iVBORw0KGgo=", imageUrl.get("url"));
+
+        // Non-Groq targets must not receive Groq-only fields.
+        Map<String, Object> ollamaPayload = ImageSummaryService.buildPayload(
+                new ImageSummaryService.Target("ollama-cloud", "https://ollama.com/v1/chat/completions",
+                        "k", "qwen3-vl:4b"),
+                "data:image/png;base64,iVBORw0KGgo=");
+        assertEquals("qwen3-vl:4b", ollamaPayload.get("model"));
+        assertEquals(80, ollamaPayload.get("max_tokens"));
+        assertFalse(ollamaPayload.containsKey("reasoning_effort"));
+    }
+
+    @Test
+    void resolveTargetKnowsProvidersAndRejectsKeylessUnknown() {
+        ImageSummaryService.Target groq = ImageSummaryService.resolveTarget("Groq", "qwen/qwen3.8-27b", "k");
+        assertEquals("https://api.groq.com/openai/v1/chat/completions", groq.url());
+        assertEquals("groq:qwen/qwen3.8-27b", groq.label());
+
+        ImageSummaryService.Target openrouter = ImageSummaryService.resolveTarget("openrouter", "some/vision", "k");
+        assertTrue(openrouter.headers().containsKey("HTTP-Referer"));
+
+        assertTrue(ImageSummaryService.resolveTarget("nope", "m", "k") == null);
+        assertTrue(ImageSummaryService.resolveTarget("groq", "m", "") == null);
+        assertTrue(ImageSummaryService.resolveTarget("groq", "m", null) == null);
+    }
+
+    @Test
+    void storeRoundTripsAcrossInstances() throws Exception {
+        Path store = Files.createTempDirectory("image-summaries-").resolve("image-summaries.json");
+        List<ImageSummaryService.Target> targets = List.of(new ImageSummaryService.Target(
+                "groq", "https://api.groq.com/openai/v1/chat/completions", "key", "qwen/qwen3.8-27b"));
+        ImageSummaryService first = new ImageSummaryService(HttpClient.newHttpClient(), new ObjectMapper(),
+                targets, store);
+        try {
+            first.putSummary("mxc://example.org/abc", "A dog runs in a park.", "groq:qwen/qwen3.8-27b");
+        } finally {
+            first.shutdown();
+        }
+
+        ImageSummaryService second = new ImageSummaryService(HttpClient.newHttpClient(), new ObjectMapper(),
+                targets, store);
+        try {
+            assertEquals("A dog runs in a park.", second.summaryFor("mxc://example.org/abc"));
+            assertEquals(1, second.storedCount());
+        } finally {
+            second.shutdown();
+        }
+    }
+
+    @Test
+    void enqueueRetriesAfter429ThenStoresSummary() throws Exception {
+        AtomicInteger hits = new AtomicInteger();
+        List<String> requestBodies = Collections.synchronizedList(new ArrayList<>());
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/summary", exchange -> {
+            requestBodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            int status;
+            byte[] body;
+            if (hits.incrementAndGet() == 1) {
+                status = 429;
+                exchange.getResponseHeaders().set("Retry-After", "0");
+                body = "{\"error\":{\"message\":\"Rate limit reached. Please try again in 26.42s.\"}}"
+                        .getBytes(StandardCharsets.UTF_8);
+            } else {
+                status = 200;
+                body = ("{\"choices\":[{\"message\":{\"content\":"
+                        + "\"<think>hmm</think>A cat sleeps on a sofa. Extra sentence.\"}}]}")
+                        .getBytes(StandardCharsets.UTF_8);
+            }
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(status, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+
+        Path dir = Files.createTempDirectory("image-summary-");
+        Path image = dir.resolve("pic.png");
+        Files.write(image, new byte[] { (byte) 0x89, 'P', 'N', 'G', 1, 2, 3 });
+        ImageSummaryService service = new ImageSummaryService(HttpClient.newHttpClient(), new ObjectMapper(),
+                List.of(new ImageSummaryService.Target("test",
+                        "http://127.0.0.1:" + server.getAddress().getPort() + "/summary", "key", "m")),
+                dir.resolve("image-summaries.json"));
+        try {
+            assertTrue(service.enqueue("mxc://example.org/abc", image));
+            String summary = awaitSummary(service, "mxc://example.org/abc");
+            assertEquals("A cat sleeps on a sofa.", summary);
+            assertEquals(2, hits.get());
+            assertTrue(requestBodies.get(1).contains("data:image/png;base64,"), requestBodies.get(1));
+            assertFalse(service.enqueue("mxc://example.org/abc", image));
+        } finally {
+            service.shutdown();
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void enqueueFallsThroughToNextTargetOnFailure() throws Exception {
+        AtomicInteger badHits = new AtomicInteger();
+        AtomicInteger goodHits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/bad", exchange -> {
+            badHits.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            byte[] body = "{\"error\":\"model not found\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(400, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.createContext("/good", exchange -> {
+            goodHits.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            byte[] body = "{\"choices\":[{\"message\":{\"content\":\"A boat on a lake.\"}}]}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+
+        Path dir = Files.createTempDirectory("image-summary-fallback-");
+        Path image = dir.resolve("pic.png");
+        Files.write(image, new byte[] { (byte) 0x89, 'P', 'N', 'G', 1 });
+        String base = "http://127.0.0.1:" + server.getAddress().getPort();
+        ImageSummaryService service = new ImageSummaryService(HttpClient.newHttpClient(), new ObjectMapper(),
+                List.of(new ImageSummaryService.Target("bad", base + "/bad", "key", "m1"),
+                        new ImageSummaryService.Target("good", base + "/good", "key", "m2")),
+                dir.resolve("image-summaries.json"));
+        try {
+            assertTrue(service.enqueue("mxc://example.org/xyz", image));
+            assertEquals("A boat on a lake.", awaitSummary(service, "mxc://example.org/xyz"));
+            assertEquals(1, badHits.get());
+            assertEquals(1, goodHits.get());
+        } finally {
+            service.shutdown();
+            server.stop(0);
+        }
+    }
+
+    private static String awaitSummary(ImageSummaryService service, String mxcUrl) throws Exception {
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            String summary = service.summaryFor(mxcUrl);
+            if (summary != null) return summary;
+            Thread.sleep(50);
+        }
+        fail("summary never stored for " + mxcUrl);
+        return null;
+    }
+}

@@ -37,6 +37,7 @@ public final class MatrixImageCache {
         }
     });
     private final ConcurrentHashMap<Path, CompletableFuture<Path>> pendingPrefetches = new ConcurrentHashMap<>();
+    private volatile ImageSummaryService summaryService;
 
     public MatrixImageCache(HttpClient httpClient, String homeserverUrl, String accessToken) {
         this(httpClient, homeserverUrl, accessToken, Path.of(CACHE_ROOT));
@@ -47,6 +48,27 @@ public final class MatrixImageCache {
         this.homeserverUrl = homeserverUrl;
         this.accessToken = accessToken;
         this.rootDir = rootDir;
+    }
+
+    public void setSummaryService(ImageSummaryService summaryService) {
+        this.summaryService = summaryService;
+    }
+
+    public String summaryFor(String imageUrl) {
+        ImageSummaryService service = summaryService;
+        return service == null ? null : service.summaryFor(imageUrl);
+    }
+
+    // Fresh downloads only: cache hits never enqueue, so pre-existing cached
+    // images get no summaries until they are pruned and refetched.
+    private void enqueueSummary(String imageUrl, Path cachedFile) {
+        ImageSummaryService service = summaryService;
+        if (service == null) return;
+        try {
+            service.enqueue(imageUrl, cachedFile);
+        } catch (Exception e) {
+            System.err.println("Could not queue image summary for " + imageUrl + ": " + e.getMessage());
+        }
     }
 
     public String placeholder(String roomId, String eventId, String imageUrl) {
@@ -73,7 +95,9 @@ public final class MatrixImageCache {
             try {
                 prefetchExecutor.execute(() -> {
                     try {
-                        pending.complete(downloadAndCache(roomId, eventId, imageUrl));
+                        Path downloaded = downloadAndCache(roomId, eventId, imageUrl);
+                        pending.complete(downloaded);
+                        enqueueSummary(imageUrl, downloaded);
                     } catch (Exception e) {
                         pending.completeExceptionally(e);
                     } finally {
@@ -107,7 +131,9 @@ public final class MatrixImageCache {
                 // Retry below so a failed background prefetch does not break a requested image.
             }
         }
-        return downloadAndCache(roomId, eventId, imageUrl);
+        Path downloaded = downloadAndCache(roomId, eventId, imageUrl);
+        enqueueSummary(imageUrl, downloaded);
+        return downloaded;
     }
 
     private Path downloadAndCache(String roomId, String eventId, String imageUrl) throws IOException, InterruptedException {

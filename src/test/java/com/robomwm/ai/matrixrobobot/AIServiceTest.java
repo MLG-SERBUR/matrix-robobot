@@ -53,6 +53,32 @@ class AIServiceTest {
     }
 
     @Test
+    void imageSummaryHintsAppendOnlyToMatchingLines() {
+        List<String> logs = List.of("[9:00] <@a:x> hello", "[9:01] <@b:x> [image file=data/matrix-images/r/$e1.png] pic.png",
+                "[9:02] <@a:x> after");
+        List<String> eventIds = List.of("$e0", "$e1", "$e2");
+
+        List<String> annotated = AIService.withImageSummaryHints(logs, eventIds,
+                Map.of("$e1", "Map of India showing air quality by city."));
+
+        assertEquals(logs.get(0), annotated.get(0));
+        assertEquals(logs.get(1) + " [ai-summary: \"Map of India showing air quality by city.\"]", annotated.get(1));
+        assertEquals(logs.get(2), annotated.get(2));
+        assertEquals(logs, AIService.withImageSummaryHints(logs, eventIds, Map.of()));
+        assertEquals(logs, AIService.withImageSummaryHints(logs, null, Map.of("$e1", "x")));
+    }
+
+    @Test
+    void paseoInstructionTreatsAiSummaryAsTriageOnly() {
+        String instruction = AIService.PASEO_IMAGE_HISTORY_INSTRUCTION;
+        assertTrue(instruction.contains("[ai-summary:"), instruction);
+        assertTrue(instruction.contains("only to decide whether to open that image"), instruction);
+        assertTrue(instruction.contains("never quote or paraphrase it"), instruction);
+        assertTrue(instruction.contains("never use it in your answer"), instruction);
+        assertTrue(instruction.contains("must come from opening the file itself"), instruction);
+    }
+
+    @Test
     void attachPaseoAgentIdAddsToExistingHistoryContext() {
         java.util.Map<String, Object> ctx = AIService.buildHistoryContext("!room:x", "$a", "$b", false, null);
         java.util.Map<String, Object> extra = new HashMap<>();

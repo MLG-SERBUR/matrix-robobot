@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -63,9 +64,12 @@ public class MatrixRobobot {
         public java.util.List<String> ollamaModels;
         public java.util.List<String> sambaNovaModels;
         public String paseoProvider;
+        // Each entry: "provider:model", e.g. "groq:qwen/qwen3.8-27b". Tried in order.
+        public java.util.List<String> imageSummaryModels;
     }
 
     private static final String DEFAULT_PASEO_PROVIDER = "opencode/hy4-flash-free";
+    private static final String DEFAULT_IMAGE_SUMMARY_TARGET = "groq:qwen/qwen3.8-27b";
     private static final Map<String, AtomicBoolean> runningOperations = new ConcurrentHashMap<>();
 
     public static void main(String[] args) {
@@ -119,6 +123,32 @@ public class MatrixRobobot {
         String paseoProvider = config.paseoProvider == null || config.paseoProvider.isBlank()
                 ? DEFAULT_PASEO_PROVIDER : config.paseoProvider;
         MatrixImageCache matrixImageCache = new MatrixImageCache(client, url, config.accessToken);
+        Map<String, String> imageSummaryKeys = new HashMap<>();
+        imageSummaryKeys.put("groq", config.groqApiKey);
+        imageSummaryKeys.put("ollama-cloud", config.ollamaApiKey);
+        imageSummaryKeys.put("openrouter", config.openrouterApiKey);
+        imageSummaryKeys.put("gemini", config.geminiApiKey);
+        imageSummaryKeys.put("mistral", config.mistralApiKey);
+        imageSummaryKeys.put("zai", config.zaiApiKey);
+        imageSummaryKeys.put("samba-nova", config.sambaNovaApiKey);
+        java.util.List<String> summarySpecs = config.imageSummaryModels == null || config.imageSummaryModels.isEmpty()
+                ? java.util.List.of(DEFAULT_IMAGE_SUMMARY_TARGET) : config.imageSummaryModels;
+        java.util.List<ImageSummaryService.Target> imageSummaryTargets = new java.util.ArrayList<>();
+        for (String spec : summarySpecs) {
+            int sep = spec == null ? -1 : spec.indexOf(':');
+            ImageSummaryService.Target target = sep > 0
+                    ? ImageSummaryService.resolveTarget(spec.substring(0, sep), spec.substring(sep + 1),
+                            imageSummaryKeys.get(spec.substring(0, sep).trim().toLowerCase(java.util.Locale.ROOT)))
+                    : null;
+            if (target == null) {
+                System.err.println("ImageSummary: skipped invalid or keyless target \"" + spec + "\"");
+            } else {
+                imageSummaryTargets.add(target);
+            }
+        }
+        ImageSummaryService imageSummaryService = new ImageSummaryService(client, mapper, imageSummaryTargets,
+                Paths.get("data", "image-summaries.json"));
+        matrixImageCache.setSummaryService(imageSummaryService);
         historyManager.setImageCache(matrixImageCache);
         PaseoDaemonClient paseoClient = new PaseoDaemonClient(
                 java.util.List.of("node", "paseo-bridge/paseo-bridge.mjs"), paseoProvider,
