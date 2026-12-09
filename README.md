@@ -20,7 +20,6 @@ Create a `config.json` file in the same directory as the JAR:
   "accessToken": "YOUR_ACCESS_TOKEN",
   "commandRoomId": "!commandRoom:matrix.example.com",
   "exportRoomId": "!exportRoom:matrix.example.com",
-  "imageCaptionRepliesEnabled": false,
   "cerebrasApiKey": "YOUR_CEREBRAS_API_KEY",
   "groqApiKey": "YOUR_GROQ_API_KEY",
   "openrouterApiKey": "YOUR_OPENROUTER_API_KEY",
@@ -36,7 +35,6 @@ Create a `config.json` file in the same directory as the JAR:
 - `accessToken`: Access token for the bot/user
 - `commandRoomId`: Room ID where commands are listened for and responses are sent
 - `exportRoomId`: Room ID where chat history is fetched from (for exports and AI queries)
-- `imageCaptionRepliesEnabled`: Whether automatic image-caption replies start enabled (default: `false`). `!caption on/off` changes runtime state until restart.
 - `cerebrasApiKey`: API key for Cerebras (optional)
 - `groqApiKey`: API key for Groq (optional)
 - `openrouterApiKey`: API key for OpenRouter (optional)
@@ -67,7 +65,7 @@ All commands must be sent in the **command room** specified in your config:
   - Example: `!export 12h` will write a file like `!exportRoom-...-last12h-<ts>.txt`
 - `!export <link> [+|-<N>]` — Export from a message link with optional +/- count
   - Example: `!export https://matrix.to/#/.../$eventId +50` will export 50 messages after the linked message
-- `!caption [on|off|status]` — Toggle automatic image-caption replies, set their state, or check it; works in either room
+- `!caption` or `!captions` `[on|off|status]` — Toggle automatic image-caption replies, set their persistent state, or check it; works in either room
 
 ## Prerequisites
 - Java 17+
@@ -93,5 +91,5 @@ mvn exec:java -Dexec.mainClass="com.robomwm.ai.matrixrobobot.MatrixRobobot" -Dex
 - The bot only processes commands in the configured command room
 - All responses are sent to the command room
 - Chat history for exports and AI queries is fetched from the export room
-- The bot only sends image-caption replies to the export room; `!caption` controls them from either room
+- The bot only sends image-caption replies to the export room; `!caption` and `!captions` control them from either room
 - This separation allows for better organization and security (e.g., command room could be private, export room could be public)

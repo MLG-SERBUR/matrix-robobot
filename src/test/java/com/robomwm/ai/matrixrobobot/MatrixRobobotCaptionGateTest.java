@@ -70,7 +70,8 @@ class MatrixRobobotCaptionGateTest {
             MatrixImageCache imageCache = new MatrixImageCache(http, baseUrl, "token", dir.resolve("images"));
             imageCache.setSummaryService(summaries);
             MatrixClient matrixClient = new MatrixClient(http, mapper, baseUrl, "token");
-            ImageCaptionReplyService replyService = new ImageCaptionReplyService(matrixClient, false);
+            ImageCaptionReplyService replyService = new ImageCaptionReplyService(matrixClient,
+                    dir.resolve("caption-mode.json"));
             imageCache.setCaptionListener(replyService::sendCaption);
             CommandDispatcher dispatcher = new CommandDispatcher(http, mapper, baseUrl, "token",
                     "!cmd:x", "!export:x", historyManager, new java.util.concurrent.ConcurrentHashMap<>(),
@@ -115,8 +116,15 @@ class MatrixRobobotCaptionGateTest {
             Thread.sleep(150);
             assertTrue(postedReplies.isEmpty());
 
-            // 5. After switching to ON via !caption on, a new post-start image sends a reply to the export room.
-            replyService.handleCommand("!caption on", "!cmd:x");
+            // 5. !captions on works in the export room and enables replies for new images.
+            JsonNode captionsCommand = mapper.readTree("{\"events\":["
+                    + textEventLine(mapper, "$captionsCmd", botStartedAt + 1500, "@alice:x", "!captions on")
+                    + "]}");
+            MatrixRobobot.processExportRoomTimeline(historyManager, imageCache, dispatcher, "!export:x",
+                    captionsCommand, "!export:x", "@bot:x", botStartedAt, false, handledIds);
+            assertEquals(ImageCaptionReplyService.Mode.ON, replyService.mode());
+            awaitCondition(() -> !postedReplies.isEmpty(), "caption command response not sent");
+            postedReplies.clear();
             postedReplies.clear();
             JsonNode liveAfterOn = mapper.readTree("{\"events\":["
                     + eventLine(mapper, "$live2", botStartedAt + 2000, "mxc://example.org/live2")

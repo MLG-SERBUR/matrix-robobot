@@ -1,5 +1,6 @@
 package com.robomwm.ai.matrixrobobot;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -7,6 +8,7 @@ import java.nio.file.Paths;
 import java.util.Random;
 
 public class PleadService {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
     protected final MatrixClient matrixClient;
     protected final Path persistenceFile;
     protected boolean isEnabled = false;
@@ -113,25 +115,30 @@ public class PleadService {
 
     public PleadService(MatrixClient matrixClient) {
         this.matrixClient = matrixClient;
-        this.persistenceFile = Paths.get("plead_enabled.txt");
+        this.persistenceFile = Paths.get("data", "plead_enabled.json");
         loadState();
     }
 
     private void loadState() {
-        if (Files.exists(persistenceFile)) {
-            try {
-                String content = Files.readString(persistenceFile).trim();
-                isEnabled = "true".equalsIgnoreCase(content);
-                System.out.println("Loaded plead enabled state: " + isEnabled);
-            } catch (IOException e) {
-                System.err.println("Error loading plead state: " + e.getMessage());
-            }
+        Path legacyFile = Paths.get("plead_enabled.txt");
+        Path stateFile = Files.exists(persistenceFile) ? persistenceFile : legacyFile;
+        if (!Files.exists(stateFile)) return;
+        try {
+            isEnabled = stateFile.equals(legacyFile)
+                    ? "true".equalsIgnoreCase(Files.readString(stateFile).trim())
+                    : MAPPER.readTree(Files.readString(stateFile)).path("enabled").asBoolean(false);
+            System.out.println("Loaded plead enabled state: " + isEnabled);
+            if (stateFile.equals(legacyFile)) saveState();
+        } catch (IOException e) {
+            System.err.println("Error loading plead state: " + e.getMessage());
         }
     }
 
     private void saveState() {
         try {
-            Files.writeString(persistenceFile, String.valueOf(isEnabled));
+            Files.createDirectories(persistenceFile.getParent());
+            Files.writeString(persistenceFile, MAPPER.writeValueAsString(
+                    MAPPER.createObjectNode().put("enabled", isEnabled)));
         } catch (IOException e) {
             System.err.println("Error saving plead state: " + e.getMessage());
         }

@@ -179,7 +179,7 @@ public class CommandDispatcher {
         if ("!testcommand".equals(trimmed)) {
             matrixClient.sendText(responseRoomId, "Hello, world!");
             return true;
-        } else if (trimmed.matches("!caption(?:\\s+.*)?")) {
+        } else if (trimmed.matches("!captions?(?:\\s+.*)?")) {
             imageCaptionReplyService.handleCommand(trimmed, responseRoomId);
             return true;
         } else if (trimmed.startsWith("!export ") || trimmed.matches("!export\\d+h") || trimmed.matches("!export\\d+")) {
