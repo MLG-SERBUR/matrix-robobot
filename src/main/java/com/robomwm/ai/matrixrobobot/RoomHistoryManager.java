@@ -44,7 +44,7 @@ public class RoomHistoryManager {
     private final String homeserverUrl;
     private final String accessToken;
     private MatrixImageCache imageCache;
-    private final Path syncedExportLogPath = Path.of("data", "matrix-export-room.jsonl");
+    private final Path syncedExportLogPath;
     private final Map<String, JsonNode> syncedExportEvents = new LinkedHashMap<>();
     private String syncedExportRoomId;
 
@@ -137,10 +137,16 @@ public class RoomHistoryManager {
     }
 
     public RoomHistoryManager(HttpClient httpClient, ObjectMapper mapper, String homeserverUrl, String accessToken) {
+        this(httpClient, mapper, homeserverUrl, accessToken, Path.of("data", "matrix-export-room.jsonl"));
+    }
+
+    RoomHistoryManager(HttpClient httpClient, ObjectMapper mapper, String homeserverUrl, String accessToken,
+            Path syncedExportLogPath) {
         this.httpClient = httpClient;
         this.mapper = mapper;
         this.homeserverUrl = homeserverUrl;
         this.accessToken = accessToken;
+        this.syncedExportLogPath = syncedExportLogPath;
         loadSyncedExportEvents();
     }
 

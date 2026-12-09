@@ -115,6 +115,8 @@ class MatrixImageCacheTest {
 
             cache.prefetch("!room:x", "$ev2", "mxc://example.org/media1", true);
             assertEquals(List.of("!room:x|$ev2|A test image."), replies);
+            cache.prefetch("!room:x", "$ev3", "mxc://example.org/media1");
+            assertEquals(List.of("!room:x|$ev2|A test image."), replies);
             cache.placeholder("!room:x", "$ev1", "mxc://example.org/media1");
             Thread.sleep(300);
             assertEquals(1, summaryHits.get());

@@ -102,7 +102,8 @@ public final class MatrixImageCache {
 
     /** Starts downloading a timeline image without delaying the /sync loop. */
     public void prefetch(String roomId, String eventId, String imageUrl) {
-        prefetch(roomId, eventId, imageUrl, true);
+        // History and startup prefetches must not post replies.
+        prefetch(roomId, eventId, imageUrl, false);
     }
 
     public void prefetch(String roomId, String eventId, String imageUrl, boolean allowCaptionReply) {

@@ -15,10 +15,15 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -150,8 +155,15 @@ public class MatrixRobobot {
                 Paths.get("data", "image-summaries.json"));
         matrixImageCache.setSummaryService(imageSummaryService);
         ImageCaptionReplyService imageCaptionReplyService = new ImageCaptionReplyService(matrixClient,
-                Paths.get("data", "image-caption-replies-enabled.txt"));
-        matrixImageCache.setCaptionListener(imageCaptionReplyService::sendCaption);
+                Paths.get("data", "image-caption-replies-enabled.txt"),
+                Paths.get("data", "image-caption-replies.log"));
+        ExecutorService captionReplyExecutor = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "image-caption-reply");
+            thread.setDaemon(true);
+            return thread;
+        });
+        matrixImageCache.setCaptionListener((roomId, eventId, caption) ->
+                captionReplyExecutor.execute(() -> imageCaptionReplyService.sendCaption(roomId, eventId, caption)));
         historyManager.setImageCache(matrixImageCache);
         PaseoDaemonClient paseoClient = new PaseoDaemonClient(
                 java.util.List.of("node", "paseo-bridge/paseo-bridge.mjs"), paseoProvider,
@@ -201,11 +213,13 @@ public class MatrixRobobot {
         final long initialBackoffMs = 60000;
         final long maxBackoffMs = 300000;
         long botStartedAt = System.currentTimeMillis();
+        Set<String> handledCaptionEventIds = newBoundedEventIdSet(4096);
 
         while (true) {
             try {
+                boolean initialBootstrapSync = (since == null);
                 // Use a lightweight filter to minimize sync payload and avoid 504 timeouts
-                String filter = since == null 
+                String filter = initialBootstrapSync
                     ? "{\"room\":{\"timeline\":{\"limit\":1},\"state\":{\"lazy_load_members\":true}},\"presence\":{\"not_types\":[\"m.presence\"]}}"
                     : "";
                 String syncUrl = url + "/_matrix/client/v3/sync?timeout=30000"
@@ -261,34 +275,9 @@ public class MatrixRobobot {
                     JsonNode roomNode = rooms.path(roomId);
                     JsonNode timelineNode = roomNode.path("timeline");
                     if (roomId.equals(config.exportRoomId)) {
-                        if (timelineNode.path("limited").asBoolean(false)) {
-                            // /sync dropped older timeline events from this batch. Preserve only the
-                            // contiguous suffix; unread anchors outside it will use history fallback.
-                            historyManager.clearSyncedExportEvents();
-                        }
-                        JsonNode exportEvents = timelineNode.path("events");
-                        historyManager.recordSyncedExportEvents(roomId, exportEvents);
-                        if (exportEvents.isArray()) {
-                            for (JsonNode event : exportEvents) {
-                                JsonNode content = event.path("content");
-                                if ("m.room.message".equals(event.path("type").asText(null))
-                                        && "m.image".equals(content.path("msgtype").asText(null))) {
-                                    matrixImageCache.prefetch(roomId, event.path("event_id").asText(null),
-                                            content.path("url").asText(null),
-                                            event.path("origin_server_ts").asLong(0L) >= botStartedAt);
-                                } else if ("m.room.message".equals(event.path("type").asText(null))) {
-                                    String body = content.path("body").asText(null);
-                                    String sender = event.path("sender").asText(null);
-                                    String command = body == null ? "" : body.trim();
-                                    if ((userId == null || !userId.equals(sender))
-                                            && command.matches("!caption(?:\\s+.*)?")) {
-                                        dispatcher.dispatchCommand(command, roomId, sender,
-                                                timelineNode.path("prev_batch").asText(null), roomId,
-                                                config.exportRoomId);
-                                    }
-                                }
-                            }
-                        }
+                        processExportRoomTimeline(historyManager, matrixImageCache, dispatcher, roomId,
+                                timelineNode, config.exportRoomId, userId, botStartedAt,
+                                initialBootstrapSync, handledCaptionEventIds);
                     }
 
                     // NEW: Process Ephemeral Events (Read Receipts)
@@ -540,6 +529,50 @@ public class MatrixRobobot {
                 }
             }
         }
+    }
+
+    static void processExportRoomTimeline(RoomHistoryManager historyManager, MatrixImageCache matrixImageCache,
+            CommandDispatcher dispatcher, String roomId, JsonNode timelineNode, String exportRoomId,
+            String userId, long botStartedAt, boolean initialBootstrapSync, Set<String> handledCaptionEventIds) {
+        if (timelineNode.path("limited").asBoolean(false)) {
+            // /sync dropped older timeline events from this batch. Preserve only the
+            // contiguous suffix; unread anchors outside it will use history fallback.
+            historyManager.clearSyncedExportEvents();
+        }
+        JsonNode exportEvents = timelineNode.path("events");
+        historyManager.recordSyncedExportEvents(roomId, exportEvents);
+        if (!exportEvents.isArray()) return;
+        String prevBatch = timelineNode.path("prev_batch").asText(null);
+        for (JsonNode event : exportEvents) {
+            if (!"m.room.message".equals(event.path("type").asText(null))) continue;
+            JsonNode content = event.path("content");
+            long originServerTs = event.path("origin_server_ts").asLong(0L);
+            boolean postStartEvent = !initialBootstrapSync && originServerTs >= botStartedAt;
+            if ("m.image".equals(content.path("msgtype").asText(null))) {
+                String eventId = event.path("event_id").asText(null);
+                boolean allowCaptionReply = postStartEvent
+                        && eventId != null && !eventId.isBlank()
+                        && (handledCaptionEventIds == null || handledCaptionEventIds.add(eventId));
+                matrixImageCache.prefetch(roomId, eventId, content.path("url").asText(null), allowCaptionReply);
+            } else if (postStartEvent) {
+                String body = content.path("body").asText(null);
+                String sender = event.path("sender").asText(null);
+                String command = body == null ? "" : body.trim();
+                if ((userId == null || !userId.equals(sender))
+                        && command.matches("!caption(?:\\s+.*)?")) {
+                    dispatcher.dispatchCommand(command, roomId, sender, prevBatch, roomId, exportRoomId);
+                }
+            }
+        }
+    }
+
+    static Set<String> newBoundedEventIdSet(int maxEntries) {
+        return Collections.newSetFromMap(new LinkedHashMap<String, Boolean>(128, 0.75f, false) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                return size() > maxEntries;
+            }
+        });
     }
 
     private static String loadSyncCheckpoint(Path path, ObjectMapper mapper, String homeserver, String exportRoomId) {
