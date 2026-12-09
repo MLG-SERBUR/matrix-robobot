@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
@@ -67,7 +68,7 @@ class MatrixImageCacheTest {
     }
 
     @Test
-    void freshDownloadEnqueuesSummaryAndCacheHitDoesNot() throws Exception {
+    void prefetchCanSummarizeWithoutPostingAndReplyForEligibleImages() throws Exception {
         byte[] png = new byte[] { (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3 };
         AtomicInteger summaryHits = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -97,8 +98,11 @@ class MatrixImageCacheTest {
             MatrixImageCache cache = new MatrixImageCache(HttpClient.newHttpClient(),
                     "http://127.0.0.1:" + server.getAddress().getPort(), "token", dir.resolve("images"));
             cache.setSummaryService(summaries);
+            List<String> replies = new CopyOnWriteArrayList<>();
+            cache.setCaptionListener((roomId, eventId, caption) ->
+                    replies.add(roomId + "|" + eventId + "|" + caption));
 
-            cache.placeholder("!room:x", "$ev1", "mxc://example.org/media1");
+            cache.prefetch("!room:x", "$ev1", "mxc://example.org/media1", false);
             String summary = null;
             long deadline = System.currentTimeMillis() + 10_000;
             while (System.currentTimeMillis() < deadline && summary == null) {
@@ -106,8 +110,11 @@ class MatrixImageCacheTest {
                 if (summary == null) Thread.sleep(50);
             }
             assertEquals("A test image.", summary);
+            assertTrue(replies.isEmpty());
             assertEquals(1, summaryHits.get());
 
+            cache.prefetch("!room:x", "$ev2", "mxc://example.org/media1", true);
+            assertEquals(List.of("!room:x|$ev2|A test image."), replies);
             cache.placeholder("!room:x", "$ev1", "mxc://example.org/media1");
             Thread.sleep(300);
             assertEquals(1, summaryHits.get());

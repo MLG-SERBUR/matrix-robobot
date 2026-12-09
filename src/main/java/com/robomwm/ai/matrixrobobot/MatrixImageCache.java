@@ -69,15 +69,20 @@ public final class MatrixImageCache {
         return service == null ? null : service.summaryFor(imageUrl);
     }
 
-    private void enqueueSummary(String roomId, String eventId, String imageUrl, Path cachedFile) {
+    private void enqueueSummary(String roomId, String eventId, String imageUrl, Path cachedFile,
+            boolean allowCaptionReply) {
         ImageSummaryService service = summaryService;
         if (service == null) return;
         try {
-            service.enqueue(imageUrl, cachedFile,
-                    caption -> {
-                        CaptionListener listener = captionListener;
-                        if (listener != null) listener.onCaption(roomId, eventId, caption);
-                    });
+            if (allowCaptionReply) {
+                service.enqueue(imageUrl, cachedFile,
+                        caption -> {
+                            CaptionListener listener = captionListener;
+                            if (listener != null) listener.onCaption(roomId, eventId, caption);
+                        });
+            } else {
+                service.enqueue(imageUrl, cachedFile);
+            }
         } catch (Exception e) {
             System.err.println("Could not queue image summary for " + imageUrl + ": " + e.getMessage());
         }
@@ -97,17 +102,21 @@ public final class MatrixImageCache {
 
     /** Starts downloading a timeline image without delaying the /sync loop. */
     public void prefetch(String roomId, String eventId, String imageUrl) {
+        prefetch(roomId, eventId, imageUrl, true);
+    }
+
+    public void prefetch(String roomId, String eventId, String imageUrl, boolean allowCaptionReply) {
         if (roomId == null || eventId == null || imageUrl == null || !imageUrl.startsWith("mxc://")) return;
         try {
             ImageSummaryService service = summaryService;
             String summary = service == null ? null : service.summaryFor(imageUrl);
             if (summary != null) {
-                deliverCaption(roomId, eventId, summary);
+                if (allowCaptionReply) deliverCaption(roomId, eventId, summary);
                 return;
             }
             Path cached = findCachedPath(roomId, eventId, imageUrl);
             if (cached != null) {
-                enqueueSummary(roomId, eventId, imageUrl, cached);
+                enqueueSummary(roomId, eventId, imageUrl, cached, allowCaptionReply);
                 return;
             }
             Path key = expectedPath(roomId, eventId, imageUrl);
@@ -118,7 +127,7 @@ public final class MatrixImageCache {
                     try {
                         Path downloaded = downloadAndCache(roomId, eventId, imageUrl);
                         pending.complete(downloaded);
-                        enqueueSummary(roomId, eventId, imageUrl, downloaded);
+                        enqueueSummary(roomId, eventId, imageUrl, downloaded, allowCaptionReply);
                     } catch (Exception e) {
                         pending.completeExceptionally(e);
                     } finally {
@@ -158,7 +167,7 @@ public final class MatrixImageCache {
             }
         }
         Path downloaded = downloadAndCache(roomId, eventId, imageUrl);
-        enqueueSummary(roomId, eventId, imageUrl, downloaded);
+        enqueueSummary(roomId, eventId, imageUrl, downloaded, false);
         return downloaded;
     }
 

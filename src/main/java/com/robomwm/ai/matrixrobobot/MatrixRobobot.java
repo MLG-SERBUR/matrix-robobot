@@ -200,6 +200,7 @@ public class MatrixRobobot {
         long currentSleepMs = 2000;
         final long initialBackoffMs = 60000;
         final long maxBackoffMs = 300000;
+        long botStartedAt = System.currentTimeMillis();
 
         while (true) {
             try {
@@ -273,7 +274,8 @@ public class MatrixRobobot {
                                 if ("m.room.message".equals(event.path("type").asText(null))
                                         && "m.image".equals(content.path("msgtype").asText(null))) {
                                     matrixImageCache.prefetch(roomId, event.path("event_id").asText(null),
-                                            content.path("url").asText(null));
+                                            content.path("url").asText(null),
+                                            event.path("origin_server_ts").asLong(0L) >= botStartedAt);
                                 } else if ("m.room.message".equals(event.path("type").asText(null))) {
                                     String body = content.path("body").asText(null);
                                     String sender = event.path("sender").asText(null);
