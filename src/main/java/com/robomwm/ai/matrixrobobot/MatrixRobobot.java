@@ -200,7 +200,6 @@ public class MatrixRobobot {
         String since = loadSyncCheckpoint(syncCheckpoint, mapper, url, config.exportRoomId);
         if (since == null) historyManager.clearSyncedExportEvents();
         matrixImageCache.pruneOlderThan(Duration.ofDays(14));
-        historyManager.prefetchStoredExportImages(config.exportRoomId, matrixImageCache);
         System.out.println(since == null
                 ? "Starting /sync loop (establishing export log from current timeline)"
                 : "Starting /sync loop (resuming saved sync position)");
@@ -548,10 +547,9 @@ public class MatrixRobobot {
             JsonNode content = event.path("content");
             long originServerTs = event.path("origin_server_ts").asLong(0L);
             boolean postStartEvent = !initialBootstrapSync && originServerTs >= botStartedAt;
-            if ("m.image".equals(content.path("msgtype").asText(null))) {
+            if (postStartEvent && "m.image".equals(content.path("msgtype").asText(null))) {
                 String eventId = event.path("event_id").asText(null);
-                boolean allowCaptionReply = postStartEvent
-                        && eventId != null && !eventId.isBlank()
+                boolean allowCaptionReply = eventId != null && !eventId.isBlank()
                         && (handledCaptionEventIds == null || handledCaptionEventIds.add(eventId));
                 matrixImageCache.prefetch(roomId, eventId, content.path("url").asText(null), allowCaptionReply);
             } else if (postStartEvent) {

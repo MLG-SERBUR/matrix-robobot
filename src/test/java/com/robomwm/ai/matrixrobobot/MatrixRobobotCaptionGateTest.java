@@ -21,14 +21,16 @@ import org.junit.jupiter.api.Test;
 class MatrixRobobotCaptionGateTest {
 
     @Test
-    void suppressesStartupAndBackfillCaptionsWhileLoggingOnlyPostStartImages() throws Exception {
+    void skipsStartupAndDowntimeImagesWhileLoggingOnlyPostStartImages() throws Exception {
         byte[] png = new byte[] { (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3 };
         ObjectMapper mapper = new ObjectMapper();
         List<String> postedReplies = new CopyOnWriteArrayList<>();
         AtomicInteger summaryHits = new AtomicInteger();
+        AtomicInteger mediaHits = new AtomicInteger();
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/_matrix/client/v1/media/", exchange -> {
+            mediaHits.incrementAndGet();
             exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
             exchange.sendResponseHeaders(200, png.length);
             exchange.getResponseBody().write(png);
@@ -62,15 +64,7 @@ class MatrixRobobotCaptionGateTest {
                 dir.resolve("image-summaries.json"));
         MatrixMessageQueue.resetInstance();
         try {
-            // Seed one pre-existing summary (simulating data/image-summaries.json across restarts)
-            // and two stored historical export events (one summarized, one not).
-            summaries.putSummary("mxc://example.org/stored-summarized", "Old cached caption.", "test:m");
             Path exportLog = dir.resolve("matrix-export-room.jsonl");
-            long now = System.currentTimeMillis();
-            Files.writeString(exportLog,
-                    eventLine(mapper, "$stored1", now - 100_000, "mxc://example.org/stored-summarized") + "\n"
-                            + eventLine(mapper, "$stored2", now - 90_000, "mxc://example.org/stored-uncached") + "\n");
-
             RoomHistoryManager historyManager = new RoomHistoryManager(http, mapper, baseUrl, "token", exportLog);
             historyManager.setSyncedExportRoomId("!export:x");
             MatrixImageCache imageCache = new MatrixImageCache(http, baseUrl, "token", dir.resolve("images"));
@@ -84,35 +78,31 @@ class MatrixRobobotCaptionGateTest {
                     "!cmd:x", "!export:x", historyManager, new java.util.concurrent.ConcurrentHashMap<>(),
                     null, null, null, null, replyService);
 
-            // 1. Startup prefetch of stored export images must summarize internally without posting or logging.
-            historyManager.prefetchStoredExportImages("!export:x", imageCache);
-            awaitSummary(summaries, "mxc://example.org/stored-uncached");
-            assertTrue(postedReplies.isEmpty());
-            assertTrue(!Files.exists(captionLog));
-
             long botStartedAt = System.currentTimeMillis();
             Set<String> handledIds = MatrixRobobot.newBoundedEventIdSet(128);
 
-            // 2. Initial bootstrap sync (since == null) must never post or log, even if timestamp >= botStartedAt.
+            // Bootstrap images must not download or summarize, even if their timestamp is current.
             JsonNode bootstrapTimeline = mapper.readTree("{\"events\":["
                     + eventLine(mapper, "$bootstrap", botStartedAt + 5_000, "mxc://example.org/bootstrap")
                     + "," + textEventLine(mapper, "$bootstrapCmd", botStartedAt + 5_000, "@alice:x", "!caption on")
                     + "]}");
             MatrixRobobot.processExportRoomTimeline(historyManager, imageCache, dispatcher, "!export:x",
                     bootstrapTimeline, "!export:x", "@bot:x", botStartedAt, true, handledIds);
-            awaitSummary(summaries, "mxc://example.org/bootstrap");
+            assertEquals(0, mediaHits.get());
+            assertEquals(0, summaryHits.get());
             assertEquals(ImageCaptionReplyService.Mode.LOG, replyService.mode());
             assertTrue(postedReplies.isEmpty());
             assertTrue(!Files.exists(captionLog));
 
-            // 3. Downtime backfill in /sync (origin_server_ts < botStartedAt) must summarize only.
+            // Downtime images in /sync must not download or summarize.
             JsonNode backfillTimeline = mapper.readTree("{\"events\":["
                     + eventLine(mapper, "$downtime", botStartedAt - 10_000, "mxc://example.org/downtime")
                     + "," + textEventLine(mapper, "$downtimeCmd", botStartedAt - 5_000, "@alice:x", "!caption on")
                     + "]}");
             MatrixRobobot.processExportRoomTimeline(historyManager, imageCache, dispatcher, "!export:x",
                     backfillTimeline, "!export:x", "@bot:x", botStartedAt, false, handledIds);
-            awaitSummary(summaries, "mxc://example.org/downtime");
+            assertEquals(0, mediaHits.get());
+            assertEquals(0, summaryHits.get());
             assertEquals(ImageCaptionReplyService.Mode.LOG, replyService.mode());
             assertTrue(postedReplies.isEmpty());
             assertTrue(!Files.exists(captionLog));

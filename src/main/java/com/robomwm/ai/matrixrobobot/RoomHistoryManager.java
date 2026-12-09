@@ -182,19 +182,6 @@ public class RoomHistoryManager {
         }
     }
 
-    public void prefetchStoredExportImages(String roomId, MatrixImageCache imageCache) {
-        if (imageCache == null) return;
-        List<JsonNode> events = snapshotSyncedExportEvents(roomId);
-        if (events == null) return;
-        for (JsonNode event : events) {
-            JsonNode content = event.path("content");
-            if ("m.room.message".equals(event.path("type").asText(null))
-                    && "m.image".equals(content.path("msgtype").asText(null))) {
-                imageCache.prefetch(roomId, event.path("event_id").asText(null), content.path("url").asText(null));
-            }
-        }
-    }
-
     private void loadSyncedExportEvents() {
         if (!Files.exists(syncedExportLogPath)) return;
         try {
