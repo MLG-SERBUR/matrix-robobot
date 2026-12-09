@@ -128,6 +128,10 @@ public class MatrixMessageQueue {
     public String sendTextWithEventId(String roomId, String message) {
         return sendMessage(roomId, message, "m.text", false, null, false, null);
     }
+
+    public String sendTextWithEventId(String roomId, String message, Map<String, Object> extraContent) {
+        return sendMessage(roomId, message, "m.text", false, null, false, extraContent);
+    }
     
     /**
      * Send a new markdown message, queuing if necessary

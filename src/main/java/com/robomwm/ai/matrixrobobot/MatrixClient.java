@@ -96,6 +96,12 @@ public class MatrixClient {
         return sendMessageWithEventId(roomId, message, false, "m.text");
     }
 
+    public String sendTextReply(String roomId, String eventId, String message) {
+        Map<String, Object> inReplyTo = Map.of("event_id", eventId);
+        Map<String, Object> relatesTo = Map.of("m.in_reply_to", inReplyTo);
+        return sendMessageWithEventId(roomId, message, false, "m.text", Map.of("m.relates_to", relatesTo));
+    }
+
     public String sendNoticeWithEventId(String roomId, String message) {
         return sendMessageWithEventId(roomId, message, false, "m.notice");
     }
@@ -125,6 +131,9 @@ public class MatrixClient {
                     return getMessageQueue().sendMarkdownWithEventId(roomId, message);
                 }
             } else {
+                if (extraContent != null) {
+                    return getMessageQueue().sendTextWithEventId(roomId, message, extraContent);
+                }
                 return getMessageQueue().sendTextWithEventId(roomId, message);
             }
         }

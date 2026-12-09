@@ -19,6 +19,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 
 public final class MatrixImageCache {
+    @FunctionalInterface
+    public interface CaptionListener {
+        void onCaption(String roomId, String eventId, String caption);
+    }
+
     // 25 MB: full-size download fallback (no thumbnail) legitimately exceeds thumbnail-sized caps.
     static final long MAX_IMAGE_SIZE = 25 * 1024 * 1024;
     static final String CACHE_ROOT = "data/matrix-images";
@@ -38,6 +43,7 @@ public final class MatrixImageCache {
     });
     private final ConcurrentHashMap<Path, CompletableFuture<Path>> pendingPrefetches = new ConcurrentHashMap<>();
     private volatile ImageSummaryService summaryService;
+    private volatile CaptionListener captionListener;
 
     public MatrixImageCache(HttpClient httpClient, String homeserverUrl, String accessToken) {
         this(httpClient, homeserverUrl, accessToken, Path.of(CACHE_ROOT));
@@ -54,18 +60,24 @@ public final class MatrixImageCache {
         this.summaryService = summaryService;
     }
 
+    public void setCaptionListener(CaptionListener captionListener) {
+        this.captionListener = captionListener;
+    }
+
     public String summaryFor(String imageUrl) {
         ImageSummaryService service = summaryService;
         return service == null ? null : service.summaryFor(imageUrl);
     }
 
-    // Fresh downloads only: cache hits never enqueue, so pre-existing cached
-    // images get no summaries until they are pruned and refetched.
-    private void enqueueSummary(String imageUrl, Path cachedFile) {
+    private void enqueueSummary(String roomId, String eventId, String imageUrl, Path cachedFile) {
         ImageSummaryService service = summaryService;
         if (service == null) return;
         try {
-            service.enqueue(imageUrl, cachedFile);
+            service.enqueue(imageUrl, cachedFile,
+                    caption -> {
+                        CaptionListener listener = captionListener;
+                        if (listener != null) listener.onCaption(roomId, eventId, caption);
+                    });
         } catch (Exception e) {
             System.err.println("Could not queue image summary for " + imageUrl + ": " + e.getMessage());
         }
@@ -87,8 +99,17 @@ public final class MatrixImageCache {
     public void prefetch(String roomId, String eventId, String imageUrl) {
         if (roomId == null || eventId == null || imageUrl == null || !imageUrl.startsWith("mxc://")) return;
         try {
+            ImageSummaryService service = summaryService;
+            String summary = service == null ? null : service.summaryFor(imageUrl);
+            if (summary != null) {
+                deliverCaption(roomId, eventId, summary);
+                return;
+            }
             Path cached = findCachedPath(roomId, eventId, imageUrl);
-            if (cached != null) return;
+            if (cached != null) {
+                enqueueSummary(roomId, eventId, imageUrl, cached);
+                return;
+            }
             Path key = expectedPath(roomId, eventId, imageUrl);
             CompletableFuture<Path> pending = new CompletableFuture<>();
             if (pendingPrefetches.putIfAbsent(key, pending) != null) return;
@@ -97,7 +118,7 @@ public final class MatrixImageCache {
                     try {
                         Path downloaded = downloadAndCache(roomId, eventId, imageUrl);
                         pending.complete(downloaded);
-                        enqueueSummary(imageUrl, downloaded);
+                        enqueueSummary(roomId, eventId, imageUrl, downloaded);
                     } catch (Exception e) {
                         pending.completeExceptionally(e);
                     } finally {
@@ -119,6 +140,11 @@ public final class MatrixImageCache {
         }
     }
 
+    private void deliverCaption(String roomId, String eventId, String caption) {
+        CaptionListener listener = captionListener;
+        if (listener != null) listener.onCaption(roomId, eventId, caption);
+    }
+
     Path ensureCached(String roomId, String eventId, String imageUrl) throws IOException, InterruptedException {
         Path cached = findCachedPath(roomId, eventId, imageUrl);
         if (cached != null) return cached;
@@ -132,7 +158,7 @@ public final class MatrixImageCache {
             }
         }
         Path downloaded = downloadAndCache(roomId, eventId, imageUrl);
-        enqueueSummary(imageUrl, downloaded);
+        enqueueSummary(roomId, eventId, imageUrl, downloaded);
         return downloaded;
     }
 

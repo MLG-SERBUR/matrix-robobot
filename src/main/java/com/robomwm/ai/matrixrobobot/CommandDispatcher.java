@@ -38,6 +38,7 @@ public class CommandDispatcher {
     private final SemanticSearchService semanticSearchService;
     private final TimezoneService timezoneService;
     private final MatrixSearchService matrixSearchService;
+    private final ImageCaptionReplyService imageCaptionReplyService;
 
     /**
      * Parsed command arguments for history-based commands.
@@ -156,7 +157,7 @@ public class CommandDispatcher {
             Map<String, AtomicBoolean> runningOperations, TextSearchService textSearchService,
             AIService aiService,
             SemanticSearchService semanticSearchService,
-            TimezoneService timezoneService) {
+            TimezoneService timezoneService, ImageCaptionReplyService imageCaptionReplyService) {
         this.matrixClient = new MatrixClient(client, mapper, homeserver, accessToken);
         this.historyManager = historyManager;
         this.runningOperations = runningOperations;
@@ -166,6 +167,7 @@ public class CommandDispatcher {
         this.aiService = aiService;
         this.semanticSearchService = semanticSearchService;
         this.timezoneService = timezoneService;
+        this.imageCaptionReplyService = imageCaptionReplyService;
         this.matrixSearchService = new MatrixSearchService(matrixClient, client, mapper, homeserver, accessToken, runningOperations);
     }
 
@@ -176,6 +178,9 @@ public class CommandDispatcher {
             String responseRoomId, String exportRoomId) {
         if ("!testcommand".equals(trimmed)) {
             matrixClient.sendText(responseRoomId, "Hello, world!");
+            return true;
+        } else if (trimmed.matches("!caption(?:\\s+.*)?")) {
+            imageCaptionReplyService.handleCommand(trimmed, responseRoomId);
             return true;
         } else if (trimmed.startsWith("!export ") || trimmed.matches("!export\\d+h") || trimmed.matches("!export\\d+")) {
             handleExport(trimmed, roomId, sender, prevBatch, responseRoomId, exportRoomId);

@@ -6,7 +6,7 @@ Matrix bot that helps you stay in the loop by tracking read receipts, providing 
 
 The bot uses a **separate room configuration**:
 - **Command Room**: Where the bot listens for commands (such as `!testcommand` and `!export`) and receives all responses
-- **Export Room**: Where chat history is fetched from for exports and AI queries (never receives messages)
+- **Export Room**: Where chat history is fetched from for exports and AI queries; image captions are posted there as replies when enabled
 
 This allows you to keep command execution and responses in one room while fetching history from another.
 
@@ -65,6 +65,7 @@ All commands must be sent in the **command room** specified in your config:
   - Example: `!export 12h` will write a file like `!exportRoom-...-last12h-<ts>.txt`
 - `!export <link> [+|-<N>]` — Export from a message link with optional +/- count
   - Example: `!export https://matrix.to/#/.../$eventId +50` will export 50 messages after the linked message
+- `!caption [on|off|status]` — Toggle automatic image-caption replies, set their state, or check it; works in either room
 
 ## Prerequisites
 - Java 17+
@@ -90,5 +91,5 @@ mvn exec:java -Dexec.mainClass="com.robomwm.ai.matrixrobobot.MatrixRobobot" -Dex
 - The bot only processes commands in the configured command room
 - All responses are sent to the command room
 - Chat history for exports and AI queries is fetched from the export room
-- The bot never sends messages to the export room
+- The bot only sends image-caption replies to the export room; `!caption` controls them from either room
 - This separation allows for better organization and security (e.g., command room could be private, export room could be public)

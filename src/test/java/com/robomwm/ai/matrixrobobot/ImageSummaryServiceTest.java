@@ -19,6 +19,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.jupiter.api.Test;
 
@@ -171,10 +172,13 @@ class ImageSummaryServiceTest {
                 List.of(new ImageSummaryService.Target("test",
                         "http://127.0.0.1:" + server.getAddress().getPort() + "/summary", "key", "m")),
                 dir.resolve("image-summaries.json"));
+        List<String> captions = new CopyOnWriteArrayList<>();
         try {
-            assertTrue(service.enqueue("mxc://example.org/abc", image));
+            assertTrue(service.enqueue("mxc://example.org/abc", image, captions::add));
+            assertFalse(service.enqueue("mxc://example.org/abc", image, captions::add));
             String summary = awaitSummary(service, "mxc://example.org/abc");
             assertEquals("A cat sleeps on a sofa.", summary);
+            assertEquals(List.of(summary, summary), captions);
             assertEquals(2, hits.get());
             assertTrue(requestBodies.get(1).contains("data:image/png;base64,"), requestBodies.get(1));
             assertFalse(service.enqueue("mxc://example.org/abc", image));

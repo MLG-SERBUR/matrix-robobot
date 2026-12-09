@@ -32,6 +32,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.function.Consumer;
 
 /**
  * Background one-sentence image summaries via vision providers, persisted by
@@ -97,6 +98,8 @@ public final class ImageSummaryService {
     private final Map<String, String> labels = new ConcurrentHashMap<>();
     private final Map<String, Long> timestamps = new ConcurrentHashMap<>();
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+    private final Map<String, List<Consumer<String>>> pendingCaptions = new LinkedHashMap<>();
+    private final Object pendingCaptionsLock = new Object();
     private final ExecutorService executor = Executors.newSingleThreadExecutor(new ThreadFactory() {
         private final AtomicInteger nextId = new AtomicInteger();
 
@@ -132,24 +135,47 @@ public final class ImageSummaryService {
         return summaries.size();
     }
 
-    /** Queues a summary for a freshly downloaded image. Returns false when skipped. */
+    /** Queues an image summary. Returns false when skipped or already queued. */
     public boolean enqueue(String mxcUrl, Path imageFile) {
-        if (mxcUrl == null || mxcUrl.isBlank() || imageFile == null || targets.isEmpty()) return false;
-        if (summaries.containsKey(mxcUrl)) return false;
-        if (!inFlight.add(mxcUrl)) return false;
-        try {
-            executor.execute(() -> {
-                try {
-                    describeAndStore(mxcUrl, imageFile);
-                } finally {
-                    inFlight.remove(mxcUrl);
-                }
-            });
-            return true;
-        } catch (RejectedExecutionException e) {
-            inFlight.remove(mxcUrl);
+        return enqueue(mxcUrl, imageFile, null);
+    }
+
+    public boolean enqueue(String mxcUrl, Path imageFile, Consumer<String> onCaption) {
+        if (mxcUrl == null || mxcUrl.isBlank()) return false;
+        String existing = summaries.get(mxcUrl);
+        if (existing != null) {
+            notifyCaption(onCaption, existing);
             return false;
         }
+        if (imageFile == null || targets.isEmpty()) return false;
+        synchronized (pendingCaptionsLock) {
+            existing = summaries.get(mxcUrl);
+            if (existing == null) {
+                if (onCaption != null) {
+                    pendingCaptions.computeIfAbsent(mxcUrl, ignored -> new ArrayList<>()).add(onCaption);
+                }
+                if (!inFlight.add(mxcUrl)) return false;
+                try {
+                    executor.execute(() -> {
+                        try {
+                            describeAndStore(mxcUrl, imageFile);
+                        } finally {
+                            synchronized (pendingCaptionsLock) {
+                                inFlight.remove(mxcUrl);
+                                if (!summaries.containsKey(mxcUrl)) pendingCaptions.remove(mxcUrl);
+                            }
+                        }
+                    });
+                    return true;
+                } catch (RejectedExecutionException e) {
+                    inFlight.remove(mxcUrl);
+                    pendingCaptions.remove(mxcUrl);
+                    return false;
+                }
+            }
+        }
+        notifyCaption(onCaption, existing);
+        return false;
     }
 
     private void describeAndStore(String mxcUrl, Path imageFile) {
@@ -257,6 +283,20 @@ public final class ImageSummaryService {
         if (label != null) labels.put(mxcUrl, label);
         timestamps.putIfAbsent(mxcUrl, System.currentTimeMillis());
         saveStore();
+        List<Consumer<String>> callbacks;
+        synchronized (pendingCaptionsLock) {
+            callbacks = pendingCaptions.remove(mxcUrl);
+        }
+        if (callbacks != null) callbacks.forEach(callback -> notifyCaption(callback, text));
+    }
+
+    private static void notifyCaption(Consumer<String> callback, String text) {
+        if (callback == null) return;
+        try {
+            callback.accept(text);
+        } catch (RuntimeException e) {
+            System.err.println("ImageSummary: caption callback failed: " + e.getMessage());
+        }
     }
 
     // --- Provider payload, retry policy, cleaning (pure helpers, unit-tested) ---

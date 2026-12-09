@@ -149,6 +149,9 @@ public class MatrixRobobot {
         ImageSummaryService imageSummaryService = new ImageSummaryService(client, mapper, imageSummaryTargets,
                 Paths.get("data", "image-summaries.json"));
         matrixImageCache.setSummaryService(imageSummaryService);
+        ImageCaptionReplyService imageCaptionReplyService = new ImageCaptionReplyService(matrixClient,
+                Paths.get("data", "image-caption-replies-enabled.txt"));
+        matrixImageCache.setCaptionListener(imageCaptionReplyService::sendCaption);
         historyManager.setImageCache(matrixImageCache);
         PaseoDaemonClient paseoClient = new PaseoDaemonClient(
                 java.util.List.of("node", "paseo-bridge/paseo-bridge.mjs"), paseoProvider,
@@ -162,7 +165,7 @@ public class MatrixRobobot {
                 config.accessToken);
         CommandDispatcher dispatcher = new CommandDispatcher(client, mapper, url, config.accessToken,
                 config.commandRoomId, config.exportRoomId, historyManager, runningOperations, textSearchService,
-                aiService, semanticSearchService, timezoneService);
+                aiService, semanticSearchService, timezoneService, imageCaptionReplyService);
 
         // NEW: AutoLastService with explicit HttpClient passed
         AutoLastService autoLastService = new AutoLastService(matrixClient, lastMessageService, aiService,
@@ -271,6 +274,16 @@ public class MatrixRobobot {
                                         && "m.image".equals(content.path("msgtype").asText(null))) {
                                     matrixImageCache.prefetch(roomId, event.path("event_id").asText(null),
                                             content.path("url").asText(null));
+                                } else if ("m.room.message".equals(event.path("type").asText(null))) {
+                                    String body = content.path("body").asText(null);
+                                    String sender = event.path("sender").asText(null);
+                                    String command = body == null ? "" : body.trim();
+                                    if ((userId == null || !userId.equals(sender))
+                                            && command.matches("!caption(?:\\s+.*)?")) {
+                                        dispatcher.dispatchCommand(command, roomId, sender,
+                                                timelineNode.path("prev_batch").asText(null), roomId,
+                                                config.exportRoomId);
+                                    }
                                 }
                             }
                         }
