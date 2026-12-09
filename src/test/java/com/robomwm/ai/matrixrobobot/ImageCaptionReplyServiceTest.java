@@ -17,7 +17,7 @@ class ImageCaptionReplyServiceTest {
     @Test
     void persistsCommandStateAcrossRestarts() throws Exception {
         CapturingMatrixClient client = new CapturingMatrixClient();
-        Path state = Files.createTempDirectory("caption-state-").resolve("enabled.txt");
+        Path state = Files.createTempDirectory("caption-state-").resolve("enabled.json");
         ImageCaptionReplyService service = new ImageCaptionReplyService(client, state);
 
         assertEquals(ImageCaptionReplyService.Mode.OFF, service.mode());
@@ -54,7 +54,7 @@ class ImageCaptionReplyServiceTest {
         }
 
         @Override
-        public String sendTextReply(String roomId, String eventId, String message) {
+        public String sendNoticeReply(String roomId, String eventId, String message) {
             replies.add(roomId + "|" + eventId + "|" + message);
             return "$reply";
         }

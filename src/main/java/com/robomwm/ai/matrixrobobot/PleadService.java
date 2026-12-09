@@ -120,15 +120,10 @@ public class PleadService {
     }
 
     private void loadState() {
-        Path legacyFile = Paths.get("plead_enabled.txt");
-        Path stateFile = Files.exists(persistenceFile) ? persistenceFile : legacyFile;
-        if (!Files.exists(stateFile)) return;
+        if (!Files.exists(persistenceFile)) return;
         try {
-            isEnabled = stateFile.equals(legacyFile)
-                    ? "true".equalsIgnoreCase(Files.readString(stateFile).trim())
-                    : MAPPER.readTree(Files.readString(stateFile)).path("enabled").asBoolean(false);
+            isEnabled = MAPPER.readTree(Files.readString(persistenceFile)).path("enabled").asBoolean(false);
             System.out.println("Loaded plead enabled state: " + isEnabled);
-            if (stateFile.equals(legacyFile)) saveState();
         } catch (IOException e) {
             System.err.println("Error loading plead state: " + e.getMessage());
         }

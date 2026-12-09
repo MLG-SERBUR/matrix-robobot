@@ -102,6 +102,15 @@ public class MatrixClient {
         return sendMessageWithEventId(roomId, message, false, "m.text", Map.of("m.relates_to", relatesTo));
     }
 
+    public String sendNoticeReply(String roomId, String eventId, String message) {
+        Map<String, Object> inReplyTo = Map.of("event_id", eventId);
+        Map<String, Object> relatesTo = Map.of("m.in_reply_to", inReplyTo);
+        Map<String, Object> extraContent = Map.of(
+                "m.relates_to", relatesTo,
+                "m.mentions", Map.of());
+        return getMessageQueue().sendNoticeWithEventId(roomId, message, extraContent);
+    }
+
     public String sendNoticeWithEventId(String roomId, String message) {
         return sendMessageWithEventId(roomId, message, false, "m.notice");
     }

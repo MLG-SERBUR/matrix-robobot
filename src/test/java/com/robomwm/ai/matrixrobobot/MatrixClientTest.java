@@ -1,6 +1,7 @@
 package com.robomwm.ai.matrixrobobot;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -14,7 +15,7 @@ import org.junit.jupiter.api.Test;
 class MatrixClientTest {
 
     @Test
-    void textReplyIncludesMatrixInReplyRelation() throws Exception {
+    void noticeReplySuppressesMentionsAndIncludesReplyRelation() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         AtomicReference<JsonNode> sent = new AtomicReference<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -31,8 +32,10 @@ class MatrixClientTest {
             MatrixClient client = new MatrixClient(HttpClient.newHttpClient(), mapper,
                     "http://127.0.0.1:" + server.getAddress().getPort(), "token");
 
-            assertEquals("$reply", client.sendTextReply("!room:example.org", "$image", "A caption."));
+            assertEquals("$reply", client.sendNoticeReply("!room:example.org", "$image", "A caption."));
+            assertEquals("m.notice", sent.get().path("msgtype").asText());
             assertEquals("$image", sent.get().path("m.relates_to").path("m.in_reply_to").path("event_id").asText());
+            assertTrue(sent.get().path("m.mentions").isEmpty());
             assertEquals("A caption.", sent.get().path("body").asText());
         } finally {
             MatrixMessageQueue.resetInstance();

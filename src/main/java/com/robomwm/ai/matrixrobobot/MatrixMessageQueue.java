@@ -121,6 +121,10 @@ public class MatrixMessageQueue {
     public String sendNoticeWithEventId(String roomId, String message) {
         return sendMessage(roomId, message, "m.notice", false, null, false, null);
     }
+
+    public String sendNoticeWithEventId(String roomId, String message, Map<String, Object> extraContent) {
+        return sendMessage(roomId, message, "m.notice", false, null, false, extraContent);
+    }
     
     /**
      * Send a new text message, queuing if necessary

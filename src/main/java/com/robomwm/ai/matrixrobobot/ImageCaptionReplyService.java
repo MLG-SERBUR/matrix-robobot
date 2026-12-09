@@ -35,7 +35,7 @@ public final class ImageCaptionReplyService {
         if (roomId == null || eventId == null || caption == null || caption.isBlank()) return;
         Mode current = mode;
         if (current == Mode.ON) {
-            matrixClient.sendTextReply(roomId, eventId, caption);
+            matrixClient.sendNoticeReply(roomId, eventId, caption);
         }
     }
 
@@ -76,18 +76,10 @@ public final class ImageCaptionReplyService {
     }
 
     private void loadState() {
-        Path legacyFile = persistenceFile.getFileName().toString().endsWith(".json")
-                ? persistenceFile.resolveSibling(persistenceFile.getFileName().toString().replaceFirst("\\.json$", ".txt"))
-                : null;
-        Path stateFile = Files.exists(persistenceFile) ? persistenceFile
-                : legacyFile != null && Files.exists(legacyFile) ? legacyFile : null;
-        if (stateFile == null) return;
+        if (!Files.exists(persistenceFile)) return;
         try {
-            boolean enabled = stateFile.equals(legacyFile)
-                    ? "true".equalsIgnoreCase(Files.readString(stateFile).trim())
-                    : MAPPER.readTree(Files.readString(stateFile)).path("enabled").asBoolean(false);
+            boolean enabled = MAPPER.readTree(Files.readString(persistenceFile)).path("enabled").asBoolean(false);
             mode = enabled ? Mode.ON : Mode.OFF;
-            if (stateFile.equals(legacyFile)) setMode(mode);
         } catch (IOException e) {
             System.err.println("Could not load image caption reply setting: " + e.getMessage());
         }

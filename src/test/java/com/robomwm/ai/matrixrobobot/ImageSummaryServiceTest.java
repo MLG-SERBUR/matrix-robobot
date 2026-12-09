@@ -36,10 +36,10 @@ class ImageSummaryServiceTest {
     }
 
     @Test
-    void cleanSummaryCapsLength() {
-        String longText = "word ".repeat(100).trim();
+    void cleanSummaryCapsWordCount() {
+        String longText = "word ".repeat(105).trim();
         String cleaned = ImageSummaryService.cleanSummary(longText);
-        assertTrue(cleaned.length() <= ImageSummaryService.MAX_SUMMARY_CHARS, cleaned);
+        assertEquals(ImageSummaryService.MAX_SUMMARY_WORDS, cleaned.split("\\s+").length);
         assertFalse(cleaned.endsWith(" "));
     }
 

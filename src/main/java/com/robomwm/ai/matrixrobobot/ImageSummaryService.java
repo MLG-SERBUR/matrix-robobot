@@ -76,15 +76,15 @@ public final class ImageSummaryService {
     }
 
     static final String SYSTEM_PROMPT =
-            "You write a one-sentence hint about an image. "
+            "You write a one-sentence hint about an image, no longer than 100 words. "
                     + "A reader will use it only to decide whether to open the full image.";
     static final String USER_PROMPT =
-            "In one sentence, describe the main content of this image. "
+            "In one sentence of at most 100 words, describe the main content of this image. "
                     + "Begin with the main subject or action. "
                     + "Do not start with \"This image shows\" or similar. "
                     + "Describe only what is visible. Output the sentence only.";
     static final int MAX_ATTEMPTS = 5;
-    static final int MAX_SUMMARY_CHARS = 200;
+    static final int MAX_SUMMARY_WORDS = 100;
 
     private static final Pattern TRY_AGAIN_PATTERN =
             Pattern.compile("try again in\\s*([0-9]+(?:\\.[0-9]+)?)\\s*s", Pattern.CASE_INSENSITIVE);
@@ -383,11 +383,9 @@ public final class ImageSummaryService {
         if (sentenceEnd >= 0 && sentenceEnd + 1 < text.length()) {
             text = text.substring(0, sentenceEnd + 1);
         }
-        if (text.length() > MAX_SUMMARY_CHARS) {
-            text = text.substring(0, MAX_SUMMARY_CHARS);
-            int lastSpace = text.lastIndexOf(' ');
-            if (lastSpace > 0) text = text.substring(0, lastSpace);
-            text = text.trim();
+        String[] words = text.split("\\s+");
+        if (words.length > MAX_SUMMARY_WORDS) {
+            text = String.join(" ", java.util.Arrays.copyOf(words, MAX_SUMMARY_WORDS));
         }
         return text;
     }
