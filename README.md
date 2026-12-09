@@ -20,6 +20,7 @@ Create a `config.json` file in the same directory as the JAR:
   "accessToken": "YOUR_ACCESS_TOKEN",
   "commandRoomId": "!commandRoom:matrix.example.com",
   "exportRoomId": "!exportRoom:matrix.example.com",
+  "imageCaptionRepliesEnabled": false,
   "cerebrasApiKey": "YOUR_CEREBRAS_API_KEY",
   "groqApiKey": "YOUR_GROQ_API_KEY",
   "openrouterApiKey": "YOUR_OPENROUTER_API_KEY",
@@ -35,6 +36,7 @@ Create a `config.json` file in the same directory as the JAR:
 - `accessToken`: Access token for the bot/user
 - `commandRoomId`: Room ID where commands are listened for and responses are sent
 - `exportRoomId`: Room ID where chat history is fetched from (for exports and AI queries)
+- `imageCaptionRepliesEnabled`: Whether automatic image-caption replies start enabled (default: `false`). `!caption on/off` changes runtime state until restart.
 - `cerebrasApiKey`: API key for Cerebras (optional)
 - `groqApiKey`: API key for Groq (optional)
 - `openrouterApiKey`: API key for OpenRouter (optional)

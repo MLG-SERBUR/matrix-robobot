@@ -44,6 +44,7 @@ public class MatrixRobobot {
         public String accessToken;
         public String commandRoomId;
         public String exportRoomId;
+        public boolean imageCaptionRepliesEnabled;
         public String cerebrasApiKey;
         public String groqApiKey;
         public String openrouterApiKey;
@@ -155,7 +156,7 @@ public class MatrixRobobot {
                 Paths.get("data", "image-summaries.json"));
         matrixImageCache.setSummaryService(imageSummaryService);
         ImageCaptionReplyService imageCaptionReplyService = new ImageCaptionReplyService(matrixClient,
-                Paths.get("data", "image-caption-replies-enabled.txt"));
+                config.imageCaptionRepliesEnabled);
         ExecutorService captionReplyExecutor = Executors.newSingleThreadExecutor(task -> {
             Thread thread = new Thread(task, "image-caption-reply");
             thread.setDaemon(true);

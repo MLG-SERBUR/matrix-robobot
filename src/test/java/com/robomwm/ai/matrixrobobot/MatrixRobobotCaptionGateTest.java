@@ -70,8 +70,7 @@ class MatrixRobobotCaptionGateTest {
             MatrixImageCache imageCache = new MatrixImageCache(http, baseUrl, "token", dir.resolve("images"));
             imageCache.setSummaryService(summaries);
             MatrixClient matrixClient = new MatrixClient(http, mapper, baseUrl, "token");
-            Path stateFile = dir.resolve("caption-mode.txt");
-            ImageCaptionReplyService replyService = new ImageCaptionReplyService(matrixClient, stateFile);
+            ImageCaptionReplyService replyService = new ImageCaptionReplyService(matrixClient, false);
             imageCache.setCaptionListener(replyService::sendCaption);
             CommandDispatcher dispatcher = new CommandDispatcher(http, mapper, baseUrl, "token",
                     "!cmd:x", "!export:x", historyManager, new java.util.concurrent.ConcurrentHashMap<>(),

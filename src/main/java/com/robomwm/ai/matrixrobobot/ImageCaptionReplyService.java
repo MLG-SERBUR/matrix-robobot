@@ -1,9 +1,5 @@
 package com.robomwm.ai.matrixrobobot;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-
 public final class ImageCaptionReplyService {
     public enum Mode {
         ON,
@@ -11,13 +7,11 @@ public final class ImageCaptionReplyService {
     }
 
     private final MatrixClient matrixClient;
-    private final Path stateFile;
-    private volatile Mode mode = Mode.OFF;
+    private volatile Mode mode;
 
-    public ImageCaptionReplyService(MatrixClient matrixClient, Path stateFile) {
+    public ImageCaptionReplyService(MatrixClient matrixClient, boolean enabled) {
         this.matrixClient = matrixClient;
-        this.stateFile = stateFile;
-        loadState();
+        mode = enabled ? Mode.ON : Mode.OFF;
     }
 
     public boolean isEnabled() {
@@ -39,11 +33,11 @@ public final class ImageCaptionReplyService {
     public void handleCommand(String command, String responseRoomId) {
         String argument = command.substring("!caption".length()).trim();
         if (argument.isEmpty()) {
-            setMode(mode == Mode.OFF ? Mode.ON : Mode.OFF);
+            mode = mode == Mode.OFF ? Mode.ON : Mode.OFF;
         } else if ("on".equalsIgnoreCase(argument)) {
-            setMode(Mode.ON);
+            mode = Mode.ON;
         } else if ("off".equalsIgnoreCase(argument)) {
-            setMode(Mode.OFF);
+            mode = Mode.OFF;
         } else if ("status".equalsIgnoreCase(argument)) {
             matrixClient.sendText(responseRoomId, status());
             return;
@@ -59,38 +53,5 @@ public final class ImageCaptionReplyService {
             case ON -> "Image caption replies enabled.";
             case OFF -> "Image caption replies disabled.";
         };
-    }
-
-    private synchronized void setMode(Mode mode) {
-        this.mode = mode;
-        String serialized = switch (mode) {
-            case ON -> "true";
-            case OFF -> "false";
-        };
-        try {
-            if (stateFile.getParent() != null) Files.createDirectories(stateFile.getParent());
-            Files.writeString(stateFile, serialized);
-        } catch (IOException e) {
-            System.err.println("Could not save image caption reply setting: " + e.getMessage());
-        }
-    }
-
-    private void loadState() {
-        if (!Files.isRegularFile(stateFile)) return;
-        try {
-            String value = Files.readString(stateFile).trim();
-            if ("true".equalsIgnoreCase(value) || "on".equalsIgnoreCase(value)) {
-                mode = Mode.ON;
-            } else if ("false".equalsIgnoreCase(value) || "off".equalsIgnoreCase(value)) {
-                mode = Mode.OFF;
-            } else {
-                mode = Mode.OFF;
-                if (!"log".equalsIgnoreCase(value)) {
-                    System.err.println("Invalid image caption reply setting in " + stateFile + "; defaulting to off.");
-                }
-            }
-        } catch (IOException e) {
-            System.err.println("Could not load image caption reply setting: " + e.getMessage());
-        }
     }
 }

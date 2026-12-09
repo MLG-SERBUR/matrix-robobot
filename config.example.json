@@ -3,6 +3,7 @@
   "accessToken": "syt_YOUR_ACCESS_TOKEN_1234567890abcdef",
   "commandRoomId": "!abc123def456:matrix.org",
   "exportRoomId": "!xyz789uvw012:matrix.org",
+  "imageCaptionRepliesEnabled": false,
   "cerebrasApiKey": "csk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
   "groqApiKey": "gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
   "openrouterApiKey": "sk-or-v1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
