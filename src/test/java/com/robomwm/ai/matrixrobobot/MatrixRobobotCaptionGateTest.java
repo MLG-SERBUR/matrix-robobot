@@ -71,8 +71,7 @@ class MatrixRobobotCaptionGateTest {
             imageCache.setSummaryService(summaries);
             MatrixClient matrixClient = new MatrixClient(http, mapper, baseUrl, "token");
             Path stateFile = dir.resolve("caption-mode.txt");
-            Path captionLog = dir.resolve("image-caption-replies.log");
-            ImageCaptionReplyService replyService = new ImageCaptionReplyService(matrixClient, stateFile, captionLog);
+            ImageCaptionReplyService replyService = new ImageCaptionReplyService(matrixClient, stateFile);
             imageCache.setCaptionListener(replyService::sendCaption);
             CommandDispatcher dispatcher = new CommandDispatcher(http, mapper, baseUrl, "token",
                     "!cmd:x", "!export:x", historyManager, new java.util.concurrent.ConcurrentHashMap<>(),
@@ -90,9 +89,8 @@ class MatrixRobobotCaptionGateTest {
                     bootstrapTimeline, "!export:x", "@bot:x", botStartedAt, true, handledIds);
             assertEquals(0, mediaHits.get());
             assertEquals(0, summaryHits.get());
-            assertEquals(ImageCaptionReplyService.Mode.LOG, replyService.mode());
+            assertEquals(ImageCaptionReplyService.Mode.OFF, replyService.mode());
             assertTrue(postedReplies.isEmpty());
-            assertTrue(!Files.exists(captionLog));
 
             // Downtime images in /sync must not download or summarize.
             JsonNode backfillTimeline = mapper.readTree("{\"events\":["
@@ -103,25 +101,20 @@ class MatrixRobobotCaptionGateTest {
                     backfillTimeline, "!export:x", "@bot:x", botStartedAt, false, handledIds);
             assertEquals(0, mediaHits.get());
             assertEquals(0, summaryHits.get());
-            assertEquals(ImageCaptionReplyService.Mode.LOG, replyService.mode());
+            assertEquals(ImageCaptionReplyService.Mode.OFF, replyService.mode());
             assertTrue(postedReplies.isEmpty());
-            assertTrue(!Files.exists(captionLog));
 
-            // 4. Live post-start image goes to log only (0 Matrix replies), and re-delivered batch does not duplicate.
+            // Live post-start image summarizes while replies remain off.
             JsonNode liveTimeline = mapper.readTree("{\"events\":["
                     + eventLine(mapper, "$live1", botStartedAt + 1000, "mxc://example.org/live1")
                     + "]}");
             MatrixRobobot.processExportRoomTimeline(historyManager, imageCache, dispatcher, "!export:x",
                     liveTimeline, "!export:x", "@bot:x", botStartedAt, false, handledIds);
-            String liveSummary = awaitSummary(summaries, "mxc://example.org/live1");
-            awaitCondition(() -> Files.exists(captionLog), "caption log not written");
+            awaitSummary(summaries, "mxc://example.org/live1");
             MatrixRobobot.processExportRoomTimeline(historyManager, imageCache, dispatcher, "!export:x",
                     liveTimeline, "!export:x", "@bot:x", botStartedAt, false, handledIds);
             Thread.sleep(150);
             assertTrue(postedReplies.isEmpty());
-            List<String> logLines = Files.readAllLines(captionLog);
-            assertEquals(1, logLines.size());
-            assertTrue(logLines.get(0).contains("event=$live1 caption=" + liveSummary), logLines.get(0));
 
             // 5. After switching to ON via !caption on, a new post-start image sends a reply to the export room.
             replyService.handleCommand("!caption on", "!cmd:x");

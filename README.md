@@ -65,7 +65,7 @@ All commands must be sent in the **command room** specified in your config:
   - Example: `!export 12h` will write a file like `!exportRoom-...-last12h-<ts>.txt`
 - `!export <link> [+|-<N>]` — Export from a message link with optional +/- count
   - Example: `!export https://matrix.to/#/.../$eventId +50` will export 50 messages after the linked message
-- `!caption [on|off|log|status]` — Toggle automatic image-caption replies, set their state (`log` writes to the bot log without posting), or check it; works in either room
+- `!caption [on|off|status]` — Toggle automatic image-caption replies, set their state, or check it; works in either room
 
 ## Prerequisites
 - Java 17+

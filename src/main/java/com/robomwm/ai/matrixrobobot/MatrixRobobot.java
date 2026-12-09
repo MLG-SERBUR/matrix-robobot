@@ -155,8 +155,7 @@ public class MatrixRobobot {
                 Paths.get("data", "image-summaries.json"));
         matrixImageCache.setSummaryService(imageSummaryService);
         ImageCaptionReplyService imageCaptionReplyService = new ImageCaptionReplyService(matrixClient,
-                Paths.get("data", "image-caption-replies-enabled.txt"),
-                Paths.get("data", "image-caption-replies.log"));
+                Paths.get("data", "image-caption-replies-enabled.txt"));
         ExecutorService captionReplyExecutor = Executors.newSingleThreadExecutor(task -> {
             Thread thread = new Thread(task, "image-caption-reply");
             thread.setDaemon(true);
