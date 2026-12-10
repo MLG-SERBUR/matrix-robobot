@@ -76,13 +76,18 @@ public final class ImageSummaryService {
     }
 
     static final String SYSTEM_PROMPT =
-            "You write a one-sentence hint about an image, no longer than 100 words. "
-                    + "A reader will use it only to decide whether to open the full image.";
+            "You write a short hint about an image. "
+                    + "A reader will use it only to decide whether to open the full image. "
+                    + "Caveman style: Terse like caveman. Technical substance exact. Only fluff die. "
+                    + "Drop: articles, filler (just/really/basically), pleasantries, hedging. "
+                    + "Fragments OK. Short synonyms.";
     static final String USER_PROMPT =
-            "In one sentence of at most 100 words, describe the main content of this image. "
-                    + "Begin with the main subject or action. "
+            "Caveman style. In one short hint, describe the main content of this image. "
+                    + "Begin with the main subject or action and the most identifying detail, "
+                    + "such as the kind of image, a name, title, product, or the topic of its main text. "
+                    + "Prefer identifying details over background decoration. "
                     + "Do not start with \"This image shows\" or similar. "
-                    + "Describe only what is visible. Output the sentence only.";
+                    + "Describe only what is visible. Output the hint only.";
     static final int MAX_ATTEMPTS = 5;
     static final int MAX_SUMMARY_WORDS = 100;
 
