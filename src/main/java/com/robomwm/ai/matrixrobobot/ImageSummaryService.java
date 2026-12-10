@@ -89,7 +89,7 @@ public final class ImageSummaryService {
                     + "Do not start with \"This image shows\" or similar. "
                     + "Describe only what is visible. Output the hint only.";
     static final int MAX_ATTEMPTS = 5;
-    static final int MAX_SUMMARY_WORDS = 100;
+    static final int MAX_SUMMARY_WORDS = 50;
 
     private static final Pattern TRY_AGAIN_PATTERN =
             Pattern.compile("try again in\\s*([0-9]+(?:\\.[0-9]+)?)\\s*s", Pattern.CASE_INSENSITIVE);
