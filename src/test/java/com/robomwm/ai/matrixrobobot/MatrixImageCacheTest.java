@@ -127,6 +127,67 @@ class MatrixImageCacheTest {
     }
 
     @Test
+    void prefetchSkipsBurstAfterFourImagesFromSameSender() throws Exception {
+        byte[] png = new byte[] { (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3 };
+        AtomicInteger summaryHits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/_matrix/client/v1/media/", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+            exchange.sendResponseHeaders(200, png.length);
+            exchange.getResponseBody().write(png);
+            exchange.close();
+        });
+        server.createContext("/summary", exchange -> {
+            summaryHits.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            byte[] body = "{\"choices\":[{\"message\":{\"content\":\"A burst image.\"}}]}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        Path dir = Files.createTempDirectory("image-burst-cache-");
+        ImageSummaryService summaries = new ImageSummaryService(HttpClient.newHttpClient(), new ObjectMapper(),
+                List.of(new ImageSummaryService.Target("test",
+                        "http://127.0.0.1:" + server.getAddress().getPort() + "/summary", "key", "m")),
+                dir.resolve("image-summaries.json"));
+        try {
+            MatrixImageCache cache = new MatrixImageCache(HttpClient.newHttpClient(),
+                    "http://127.0.0.1:" + server.getAddress().getPort(), "token", dir.resolve("images"));
+            cache.setSummaryService(summaries);
+            long start = 1_000_000L;
+            for (int i = 0; i < 5; i++) {
+                cache.prefetch("!room:x", "$burst" + i, "@alice:x", start + i,
+                        "mxc://example.org/burst" + i, false);
+            }
+            for (int i = 0; i < 4; i++) {
+                awaitSummary(cache, "mxc://example.org/burst" + i);
+            }
+            Thread.sleep(300);
+            assertEquals(null, cache.summaryFor("mxc://example.org/burst4"));
+            assertEquals(4, summaryHits.get());
+
+            cache.prefetch("!room:x", "$other", "@bob:x", start + 10, "mxc://example.org/other", false);
+            awaitSummary(cache, "mxc://example.org/other");
+            assertEquals(5, summaryHits.get());
+        } finally {
+            summaries.shutdown();
+            server.stop(0);
+        }
+    }
+
+    private static void awaitSummary(MatrixImageCache cache, String mxcUrl) throws Exception {
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            if (cache.summaryFor(mxcUrl) != null) return;
+            Thread.sleep(50);
+        }
+        throw new AssertionError("summary never stored for " + mxcUrl);
+    }
+
+    @Test
     void pruneOlderThanDeletesOnlyOldFiles() throws Exception {
         Path root = Files.createTempDirectory("image-cache-");
         Path room = Files.createDirectories(root.resolve("room"));

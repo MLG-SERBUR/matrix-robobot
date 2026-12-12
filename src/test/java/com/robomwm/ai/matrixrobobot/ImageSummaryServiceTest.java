@@ -59,6 +59,26 @@ class ImageSummaryServiceTest {
     }
 
     @Test
+    void failureDetailsCaptureRateLimitHeadersAndBody() {
+        String details = ImageSummaryService.failureDetails(Map.of(
+                "X-RateLimit-Remaining-Tokens", List.of("0"),
+                "x-ratelimit-limit-tokens", List.of("200000"),
+                "retry-after", List.of("300")),
+                "{\"error\":{\"message\":\"Rate limit reached on tokens per day (TPD): Limit 200000\"}}");
+        assertTrue(details.contains("retry-after=300"), details);
+        assertTrue(details.contains("x-ratelimit-remaining-tokens=0"), details);
+        assertTrue(details.contains("x-ratelimit-limit-tokens=200000"), details);
+        assertTrue(details.contains("tokens per day (TPD)"), details);
+        assertFalse(details.contains("Authorization"), details);
+    }
+
+    @Test
+    void failureDetailsTruncateLongBodies() {
+        String details = ImageSummaryService.failureDetails(Map.of(), "x".repeat(10_000));
+        assertTrue(details.length() < 700, String.valueOf(details.length()));
+    }
+
+    @Test
     void retryableStatuses() {
         assertTrue(ImageSummaryService.isRetryableStatus(429));
         assertTrue(ImageSummaryService.isRetryableStatus(500));

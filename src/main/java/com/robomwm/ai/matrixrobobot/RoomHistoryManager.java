@@ -221,7 +221,7 @@ public class RoomHistoryManager {
         for (int i = anchor + 1; i < events.size(); i++) {
             if (abortFlag != null && abortFlag.get()) break;
             JsonNode event = events.get(i);
-            if (!"m.room.message".equals(event.path("type").asText(null))) continue;
+            if (!"m.room.message".equals(event.path("type").asText(null)) || isNoticeMessage(event)) continue;
             JsonNode content = event.path("content");
             String body = content.path("body").asText(null);
             String sender = event.path("sender").asText(null);
@@ -250,6 +250,10 @@ public class RoomHistoryManager {
 
     public void setImageCache(MatrixImageCache imageCache) {
         this.imageCache = imageCache;
+    }
+
+    static boolean isNoticeMessage(JsonNode event) {
+        return "m.notice".equals(event.path("content").path("msgtype").asText(null));
     }
 
     String formatImagePlaceholder(String roomId, String eventId, String imageUrl, String caption) {
@@ -456,7 +460,7 @@ public class RoomHistoryManager {
 
                 boolean reachedStart = false;
                 for (JsonNode ev : chunk) {
-                    if (!"m.room.message".equals(ev.path("type").asText(null)))
+                    if (!"m.room.message".equals(ev.path("type").asText(null)) || isNoticeMessage(ev))
                         continue;
                     long originServerTs = ev.path("origin_server_ts").asLong(0);
 
@@ -598,7 +602,7 @@ public class RoomHistoryManager {
                         stop = true;
                         break;
                     }
-                    if (!"m.room.message".equals(ev.path("type").asText(null)))
+                    if (!"m.room.message".equals(ev.path("type").asText(null)) || isNoticeMessage(ev))
                         continue;
                     long originServerTs = ev.path("origin_server_ts").asLong(0);
 
@@ -761,7 +765,7 @@ public class RoomHistoryManager {
 
                 boolean reachedStart = false;
                 for (JsonNode ev : chunk) {
-                    if (!"m.room.message".equals(ev.path("type").asText(null)))
+                    if (!"m.room.message".equals(ev.path("type").asText(null)) || isNoticeMessage(ev))
                         continue;
                     long originServerTs = ev.path("origin_server_ts").asLong(0);
 
@@ -839,7 +843,7 @@ public class RoomHistoryManager {
         if (cachedEvents != null) {
             for (int i = cachedEvents.size() - 1; i >= 0; i--) {
                 JsonNode event = cachedEvents.get(i);
-                if ("m.room.message".equals(event.path("type").asText(null))
+                if ("m.room.message".equals(event.path("type").asText(null)) && !isNoticeMessage(event)
                         && (sender == null || sender.equals(event.path("sender").asText(null)))) {
                     return new EventInfo(event.path("event_id").asText(null),
                             event.path("origin_server_ts").asLong(0));
@@ -874,7 +878,7 @@ public class RoomHistoryManager {
             }
 
             for (JsonNode ev : chunk) {
-                if (!"m.room.message".equals(ev.path("type").asText(null)))
+                if (!"m.room.message".equals(ev.path("type").asText(null)) || isNoticeMessage(ev))
                     continue;
                 String msgSender = ev.path("sender").asText(null);
                 if (sender == null || sender.equals(msgSender)) {
@@ -901,7 +905,7 @@ public class RoomHistoryManager {
                     JsonNode chunk2 = msgRoot2.path("chunk");
                     if (chunk2.isArray()) {
                         for (JsonNode ev : chunk2) {
-                            if (!"m.room.message".equals(ev.path("type").asText(null)))
+                            if (!"m.room.message".equals(ev.path("type").asText(null)) || isNoticeMessage(ev))
                                 continue;
                             String msgSender = ev.path("sender").asText(null);
                             if (sender == null || sender.equals(msgSender)) {
@@ -967,7 +971,7 @@ public class RoomHistoryManager {
                         foundLastRead = true;
                         break;
                     }
-                    if (!"m.room.message".equals(ev.path("type").asText(null))) continue;
+                    if (!"m.room.message".equals(ev.path("type").asText(null)) || isNoticeMessage(ev)) continue;
                     String sender = ev.path("sender").asText(null);
                     // Ignore messages by the sender (don't count self-mentions/replies)
                     if (targetUserId.equals(sender)) continue;
@@ -1075,7 +1079,8 @@ public class RoomHistoryManager {
                 if (!lastReadEventId.equals(cachedEvents.get(i).path("event_id").asText())) continue;
                 int count = 0;
                 for (int j = i + 1; j < cachedEvents.size(); j++) {
-                    if ("m.room.message".equals(cachedEvents.get(j).path("type").asText(null))) count++;
+                    if ("m.room.message".equals(cachedEvents.get(j).path("type").asText(null))
+                            && !isNoticeMessage(cachedEvents.get(j))) count++;
                 }
                 return count;
             }
@@ -1112,7 +1117,7 @@ public class RoomHistoryManager {
                         foundLastRead = true;
                         break;
                     }
-                    if ("m.room.message".equals(ev.path("type").asText(null))) {
+                    if ("m.room.message".equals(ev.path("type").asText(null)) && !isNoticeMessage(ev)) {
                         count++;
                     }
                 }
@@ -1209,7 +1214,7 @@ public class RoomHistoryManager {
                         foundLastRead = true;
                         break;
                     }
-                    if ("m.room.message".equals(ev.path("type").asText(null))) {
+                    if ("m.room.message".equals(ev.path("type").asText(null)) && !isNoticeMessage(ev)) {
                         String body = ev.path("content").path("body").asText(null);
                         String sender = ev.path("sender").asText(null);
                         long originServerTs = ev.path("origin_server_ts").asLong(0);
@@ -1380,7 +1385,7 @@ public class RoomHistoryManager {
 
                 boolean reachedLimit = false;
                 for (JsonNode ev : chunk) {
-                    if (!"m.room.message".equals(ev.path("type").asText(null)))
+                    if (!"m.room.message".equals(ev.path("type").asText(null)) || isNoticeMessage(ev))
                         continue;
 
                     String body = ev.path("content").path("body").asText(null);
@@ -1576,7 +1581,7 @@ public class RoomHistoryManager {
         if (cachedEvents != null) {
             for (int i = cachedEvents.size() - 1; i >= 0; i--) {
                 JsonNode event = cachedEvents.get(i);
-                if ("m.room.message".equals(event.path("type").asText(null))) {
+                if ("m.room.message".equals(event.path("type").asText(null)) && !isNoticeMessage(event)) {
                     return eventId.equals(event.path("event_id").asText(null));
                 }
             }
@@ -1606,7 +1611,7 @@ public class RoomHistoryManager {
             if (timeline.isArray() && timeline.size() > 0) {
                 for (int i = timeline.size() - 1; i >= 0; i--) {
                     JsonNode ev = timeline.get(i);
-                    if ("m.room.message".equals(ev.path("type").asText(null))) {
+                    if ("m.room.message".equals(ev.path("type").asText(null)) && !isNoticeMessage(ev)) {
                         String latestEventId = ev.path("event_id").asText(null);
                         return eventId.equals(latestEventId);
                     }

@@ -69,6 +69,47 @@ class RoomHistoryManagerTest {
         }
     }
 
+    @Test
+    void historySkipsNoticeMessages() throws Exception {
+        long eventTimestamp = System.currentTimeMillis() - 1000L;
+        String responseBody = "{\"chunk\":["
+                + "{\"type\":\"m.room.message\",\"origin_server_ts\":" + eventTimestamp
+                + ",\"sender\":\"@bob:example.org\",\"event_id\":\"$text2\","
+                + "\"content\":{\"msgtype\":\"m.text\",\"body\":\"world\"}},"
+                + "{\"type\":\"m.room.message\",\"origin_server_ts\":" + (eventTimestamp - 1000L)
+                + ",\"sender\":\"@bot:example.org\",\"event_id\":\"$notice\","
+                + "\"content\":{\"msgtype\":\"m.notice\",\"body\":\"@alice:example.org turned `!captions on`\"}},"
+                + "{\"type\":\"m.room.message\",\"origin_server_ts\":" + (eventTimestamp - 2000L)
+                + ",\"sender\":\"@alice:example.org\",\"event_id\":\"$text1\","
+                + "\"content\":{\"msgtype\":\"m.text\",\"body\":\"hello\"}}]}";
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            byte[] body = responseBody.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+
+        try {
+            RoomHistoryManager historyManager = new RoomHistoryManager(
+                    HttpClient.newHttpClient(),
+                    new ObjectMapper(),
+                    "http://127.0.0.1:" + server.getAddress().getPort(),
+                    "test-token");
+
+            RoomHistoryManager.ChatLogsResult result = historyManager.fetchRoomHistoryRelative(
+                    "!room:example.org", 1, "START", null, null, false, ZoneId.of("UTC"),
+                    0, false, true, null, null);
+
+            assertEquals(2, result.logs.size());
+            assertTrue(result.logs.get(0).contains("hello"));
+            assertTrue(result.logs.get(1).contains("world"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
     /**
      * The gather loop accumulates a running total per line instead of re-summing
      * the whole prompt (that was O(n^2) and, with a character-class estimator,

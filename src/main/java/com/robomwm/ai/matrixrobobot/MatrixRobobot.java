@@ -301,6 +301,8 @@ public class MatrixRobobot {
 
                             String eventId = ev.path("event_id").asText(null);
                             String msgtype = ev.path("content").path("msgtype").asText(null);
+                            if ("m.notice".equals(msgtype))
+                                continue;
                             String trimmed = body.trim();
                             String responseRoomId = roomId;
 
@@ -544,13 +546,15 @@ public class MatrixRobobot {
         for (JsonNode event : exportEvents) {
             if (!"m.room.message".equals(event.path("type").asText(null))) continue;
             JsonNode content = event.path("content");
+            if ("m.notice".equals(content.path("msgtype").asText(null))) continue;
             long originServerTs = event.path("origin_server_ts").asLong(0L);
             boolean postStartEvent = !initialBootstrapSync && originServerTs >= botStartedAt;
             if (postStartEvent && "m.image".equals(content.path("msgtype").asText(null))) {
                 String eventId = event.path("event_id").asText(null);
                 boolean allowCaptionReply = eventId != null && !eventId.isBlank()
                         && (handledCaptionEventIds == null || handledCaptionEventIds.add(eventId));
-                matrixImageCache.prefetch(roomId, eventId, content.path("url").asText(null), allowCaptionReply);
+                matrixImageCache.prefetch(roomId, eventId, event.path("sender").asText(null), originServerTs,
+                        content.path("url").asText(null), allowCaptionReply);
             } else if (postStartEvent) {
                 String body = content.path("body").asText(null);
                 String sender = event.path("sender").asText(null);

@@ -94,6 +94,14 @@ public final class ImageSummaryService {
     private static final Pattern TRY_AGAIN_PATTERN =
             Pattern.compile("try again in\\s*([0-9]+(?:\\.[0-9]+)?)\\s*s", Pattern.CASE_INSENSITIVE);
     private static final Pattern THINK_PATTERN = Pattern.compile("(?s)<think>.*?(?:</think>|$)");
+    private static final List<String> RATE_LIMIT_HEADERS = List.of(
+            "retry-after",
+            "x-ratelimit-limit-requests",
+            "x-ratelimit-remaining-requests",
+            "x-ratelimit-reset-requests",
+            "x-ratelimit-limit-tokens",
+            "x-ratelimit-remaining-tokens",
+            "x-ratelimit-reset-tokens");
 
     private final HttpClient client;
     private final ObjectMapper mapper;
@@ -244,19 +252,21 @@ public final class ImageSummaryService {
 
             if (!isRetryableStatus(response.statusCode())) {
                 System.err.println("ImageSummary: " + target.label() + " dropping " + mxcUrl
-                        + ", HTTP " + response.statusCode() + ": " + truncate(response.body(), 300));
+                        + ", HTTP " + response.statusCode()
+                        + failureDetails(response.headers().map(), response.body()));
                 return null;
             }
             if (attempt >= MAX_ATTEMPTS) {
                 System.err.println("ImageSummary: " + target.label() + " giving up on " + mxcUrl
                         + " after " + attempt + " attempts, HTTP " + response.statusCode()
-                        + ": " + truncate(response.body(), 300));
+                        + failureDetails(response.headers().map(), response.body()));
                 return null;
             }
             String retryAfter = response.headers().firstValue("Retry-After").orElse(null);
             Duration wait = retryWait(retryAfter, response.body(), attempt);
             System.out.println("ImageSummary: " + target.label() + " HTTP " + response.statusCode() + " for "
-                    + mxcUrl + ", retrying in " + wait.getSeconds() + "s (attempt " + (attempt + 1) + ")");
+                    + mxcUrl + ", retrying in " + wait.getSeconds() + "s (attempt " + (attempt + 1) + ")"
+                    + failureDetails(response.headers().map(), response.body()));
             if (!sleep(wait)) return null;
         }
         return null;
@@ -459,6 +469,24 @@ public final class ImageSummaryService {
         } catch (IOException e) {
             System.err.println("ImageSummary: could not save " + storeFile + ": " + e.getMessage());
         }
+    }
+
+    /** Rate-limit headers and the provider error body, for telling TPD from TPM in logs. */
+    static String failureDetails(Map<String, List<String>> headers, String body) {
+        StringBuilder rateLimits = new StringBuilder();
+        if (headers != null) {
+            for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+                String name = entry.getKey() == null ? "" : entry.getKey().toLowerCase(Locale.ROOT);
+                List<String> values = entry.getValue();
+                if (!RATE_LIMIT_HEADERS.contains(name) || values == null || values.isEmpty()) continue;
+                String value = String.join("|", values);
+                if (value.isBlank()) continue;
+                if (rateLimits.length() > 0) rateLimits.append(", ");
+                rateLimits.append(name).append('=').append(value);
+            }
+        }
+        String prefix = rateLimits.isEmpty() ? "" : " [rate-limit: " + rateLimits + "]";
+        return prefix + " [body: " + truncate(body, 600) + "]";
     }
 
     private static String truncate(String text, int max) {

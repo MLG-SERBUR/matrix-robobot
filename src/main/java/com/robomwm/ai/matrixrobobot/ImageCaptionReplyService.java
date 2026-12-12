@@ -39,7 +39,7 @@ public final class ImageCaptionReplyService {
         }
     }
 
-    public void handleCommand(String command, String responseRoomId) {
+    public void handleCommand(String command, String responseRoomId, String sender) {
         String argument = command.replaceFirst("^!captions?", "").trim();
         if (argument.isEmpty()) {
             setMode(mode == Mode.OFF ? Mode.ON : Mode.OFF);
@@ -48,13 +48,15 @@ public final class ImageCaptionReplyService {
         } else if ("off".equalsIgnoreCase(argument)) {
             setMode(Mode.OFF);
         } else if ("status".equalsIgnoreCase(argument)) {
-            matrixClient.sendText(responseRoomId, status());
+            matrixClient.sendNotice(responseRoomId, status());
             return;
         } else {
             matrixClient.sendText(responseRoomId, "Usage: !caption or !captions [on|off|status]");
             return;
         }
-        matrixClient.sendText(responseRoomId, status());
+        String actor = sender == null || sender.isBlank() ? "Someone" : sender;
+        String action = mode == Mode.ON ? "on" : "off";
+        matrixClient.sendNotice(responseRoomId, actor + " turned `!captions " + action + "`");
     }
 
     private String status() {

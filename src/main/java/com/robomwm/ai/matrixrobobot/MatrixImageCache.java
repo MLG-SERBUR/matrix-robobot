@@ -42,6 +42,7 @@ public final class MatrixImageCache {
         }
     });
     private final ConcurrentHashMap<Path, CompletableFuture<Path>> pendingPrefetches = new ConcurrentHashMap<>();
+    private final ImageBurstGate burstGate = new ImageBurstGate();
     private volatile ImageSummaryService summaryService;
     private volatile CaptionListener captionListener;
 
@@ -103,11 +104,22 @@ public final class MatrixImageCache {
     /** Starts downloading a timeline image without delaying the /sync loop. */
     public void prefetch(String roomId, String eventId, String imageUrl) {
         // History prefetches must not post replies.
-        prefetch(roomId, eventId, imageUrl, false);
+        prefetch(roomId, eventId, null, 0L, imageUrl, false);
     }
 
     public void prefetch(String roomId, String eventId, String imageUrl, boolean allowCaptionReply) {
+        prefetch(roomId, eventId, null, 0L, imageUrl, allowCaptionReply);
+    }
+
+    public void prefetch(String roomId, String eventId, String sender, long timestamp, String imageUrl,
+            boolean allowCaptionReply) {
         if (roomId == null || eventId == null || imageUrl == null || !imageUrl.startsWith("mxc://")) return;
+        if (!burstGate.allow(roomId, eventId, sender, timestamp)) {
+            System.out.println("ImageSummary: skipping image " + eventId + " in " + roomId + " from " + sender
+                    + ", more than " + ImageBurstGate.MAX_CONSECUTIVE_IMAGES
+                    + " consecutive images within 5 minutes");
+            return;
+        }
         try {
             ImageSummaryService service = summaryService;
             String summary = service == null ? null : service.summaryFor(imageUrl);

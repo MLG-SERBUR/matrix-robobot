@@ -124,8 +124,18 @@ class MatrixRobobotCaptionGateTest {
                     captionsCommand, "!export:x", "@bot:x", botStartedAt, false, handledIds);
             assertEquals(ImageCaptionReplyService.Mode.ON, replyService.mode());
             awaitCondition(() -> !postedReplies.isEmpty(), "caption command response not sent");
+            JsonNode confirmation = mapper.readTree(postedReplies.get(0));
+            assertEquals("m.notice", confirmation.path("msgtype").asText());
+            assertEquals("`@alice:x` turned `!captions on`", confirmation.path("body").asText());
             postedReplies.clear();
-            postedReplies.clear();
+
+            JsonNode noticeCommand = mapper.readTree("{\"events\":["
+                    + noticeEventLine(mapper, "$noticeCmd", botStartedAt + 1750, "@bob:x", "!captions off")
+                    + "]}");
+            MatrixRobobot.processExportRoomTimeline(historyManager, imageCache, dispatcher, "!export:x",
+                    noticeCommand, "!export:x", "@bot:x", botStartedAt, false, handledIds);
+            assertEquals(ImageCaptionReplyService.Mode.ON, replyService.mode());
+
             JsonNode liveAfterOn = mapper.readTree("{\"events\":["
                     + eventLine(mapper, "$live2", botStartedAt + 2000, "mxc://example.org/live2")
                     + "]}");
@@ -161,6 +171,16 @@ class MatrixRobobotCaptionGateTest {
                 "origin_server_ts", ts,
                 "sender", sender,
                 "content", java.util.Map.of("msgtype", "m.text", "body", body)));
+    }
+
+    private static String noticeEventLine(ObjectMapper mapper, String eventId, long ts, String sender, String body)
+            throws Exception {
+        return mapper.writeValueAsString(java.util.Map.of(
+                "type", "m.room.message",
+                "event_id", eventId,
+                "origin_server_ts", ts,
+                "sender", sender,
+                "content", java.util.Map.of("msgtype", "m.notice", "body", body)));
     }
 
     private static void awaitCondition(java.util.function.BooleanSupplier condition, String failureMessage)
