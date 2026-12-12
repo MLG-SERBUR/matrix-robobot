@@ -346,6 +346,61 @@ test("runPaseoBridge keeps newly created tab active on success and does not arch
   assert.deepEqual(fake.client.calls.create[0].config.options.permission.skill, { "*": "deny" });
 });
 
+test("runPaseoBridge shares Paseo summary through Chat-Share when requested", async () => {
+  const fake = createFakeClient({ createdAgentId: "bot-share" });
+  const stdout = createBufferWriter();
+  const stderr = createBufferWriter();
+  const sharedIds = [];
+
+  const outcome = await runPaseoBridge(
+    { provider: "opencode/hy4-flash-free", prompt: "Describe image", shareConversation: true },
+    {
+      createClient: () => fake.client,
+      stopAgent: async () => {},
+      shareAgent: async (agentId) => {
+        sharedIds.push(agentId);
+        return "https://chat-share.pages.dev/#owner/gist";
+      },
+      stdout,
+      stderr,
+      signalTarget: new EventEmitter(),
+    },
+  );
+
+  assert.equal(outcome.ok, true);
+  assert.deepEqual(JSON.parse(stdout.toString()), {
+    answer: "ok",
+    agentId: "bot-share",
+    shareUrl: "https://chat-share.pages.dev/#owner/gist",
+  });
+  assert.deepEqual(sharedIds, ["bot-share"]);
+  assert.equal(stderr.toString(), "");
+});
+
+test("runPaseoBridge keeps answer when Chat-Share fails", async () => {
+  const fake = createFakeClient({ createdAgentId: "bot-share-fail" });
+  const stdout = createBufferWriter();
+  const stderr = createBufferWriter();
+
+  const outcome = await runPaseoBridge(
+    { provider: "opencode/hy4-flash-free", prompt: "Describe image", shareConversation: true },
+    {
+      createClient: () => fake.client,
+      stopAgent: async () => {},
+      shareAgent: async () => {
+        throw new Error("gh auth login required");
+      },
+      stdout,
+      stderr,
+      signalTarget: new EventEmitter(),
+    },
+  );
+
+  assert.equal(outcome.ok, true);
+  assert.deepEqual(JSON.parse(stdout.toString()), { answer: "ok", agentId: "bot-share-fail" });
+  assert.match(stderr.toString(), /Chat-Share failed: gh auth login required/);
+});
+
 test("runPaseoBridge keeps newly created tab active on success and archives older tabs beyond 5", async () => {
   const existingAgents = [1, 2, 3, 4, 5, 6].map((n) =>
     makeAgentSnapshot({

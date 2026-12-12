@@ -882,10 +882,11 @@ public class AIService {
                         PASEO_IMAGE_HISTORY_INSTRUCTION);
                 String systemPrompt = skipSystem ? null : Prompts.SYSTEM_OVERVIEW;
                 PaseoDaemonClient.QueryResult paseoResult = AIRequestQueue.run("Paseo (" + paseoClient.provider() + ")",
-                        () -> paseoClient.query(paseoPrompt, systemPrompt, List.of(), timeoutSeconds, abortFlag, null));
+                        () -> paseoClient.query(paseoPrompt, systemPrompt, List.of(), timeoutSeconds, abortFlag, null, true));
                 String raw = paseoResult.answer();
                 raw = linkTopicTimestamps(raw, history.logs, history.eventIds, exportRoomId);
-                String answer = appendMessageLink(raw, exportRoomId, firstEventId, "Paseo", paseoClient.provider());
+                String answer = appendMessageLink(raw, exportRoomId, firstEventId, "Paseo", paseoClient.provider(),
+                        paseoResult.shareUrl());
                 if (footer != null && !footer.isEmpty()) answer = answer + "\n\n" + footer;
                 java.util.Map<String, Object> extra = attachPaseoAgentId(threadExtraContent.get(), paseoResult.agentId());
                 matrixClient.sendMarkdownWithEventId(responseRoomId, answer, extra);
@@ -2287,9 +2288,17 @@ public class AIService {
     }
 
     protected String appendMessageLink(String aiAnswer, String exportRoomId, String firstEventId, String provider, String model) {
+        return appendMessageLink(aiAnswer, exportRoomId, firstEventId, provider, model, null);
+    }
+
+    protected String appendMessageLink(String aiAnswer, String exportRoomId, String firstEventId, String provider,
+            String model, String shareUrl) {
         String footer = "";
         if (provider != null && !provider.isEmpty() && model != null && !model.isEmpty()) {
             footer += "\n\n_" + provider + " / " + model + "_";
+        }
+        if (shareUrl != null && !shareUrl.isBlank()) {
+            footer += "\n\n" + shareUrl;
         }
         if (firstEventId != null) {
             String messageLink = "https://matrix.to/#/" + exportRoomId + "/" + firstEventId;

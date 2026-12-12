@@ -2,6 +2,8 @@ import { createPaseoClient } from "@getpaseo/client";
 
 export const MAX_ACTIVE_WORKSPACE_TABS = 5;
 export const BRIDGE_SOURCE_LABEL = "matrix-robobot";
+export const CHAT_SHARE_PLUGIN_ID = "chat-share";
+export const CHAT_SHARE_SHARE_METHOD = "share-agent";
 
 export function isUsageLimitError(message) {
   return /(?:free\s+usage\s+exceeded|usage\s+(?:limit|quota)\s+(?:exceeded|reached)|quota\s+(?:exceeded|exhausted)|insufficient\s+(?:credits|balance))/i
@@ -45,6 +47,30 @@ function parseCreatedAtMs(createdAt) {
   if (typeof createdAt !== "string") return 0;
   const parsed = Date.parse(createdAt);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+async function defaultShareAgent(agentId) {
+  const { createHostClient } = await import("@getpaseo/client/node");
+  const wsUrl = process.env.PASEO_WS_URL || "ws://127.0.0.1:6767/ws";
+  const url = new URL(wsUrl.replace(/^ws/, "http"));
+  const hostClient = createHostClient(url.host, {
+    clientId: `chat-share-${Date.now()}`,
+    connectTimeoutMs: 3000,
+    password: process.env.PASEO_DAEMON_PASSWORD || undefined,
+  });
+  await hostClient.connect();
+  try {
+    const result = await hostClient.invokePluginRpc(
+      CHAT_SHARE_PLUGIN_ID,
+      CHAT_SHARE_SHARE_METHOD,
+      { agentId },
+    );
+    if (result && typeof result.url === "string" && result.url) return result.url;
+    if (result && typeof result.error === "string" && result.error) throw new Error(result.error);
+    throw new Error("Chat-Share returned no link");
+  } finally {
+    await hostClient.close().catch(() => {});
+  }
 }
 
 /**
@@ -118,6 +144,7 @@ export async function pruneOlderWorkspaceTabs(
 export async function runPaseoBridge(request, deps = {}) {
   const createClient = deps.createClient ?? createPaseoClient;
   const stopAgent = deps.stopAgent ?? defaultStopAgent;
+  const shareAgent = deps.shareAgent ?? defaultShareAgent;
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
   const exit = deps.exit ?? ((code) => process.exit(code));
@@ -342,9 +369,19 @@ export async function runPaseoBridge(request, deps = {}) {
       }
     }
 
+    let shareUrl = null;
+    if (request.shareConversation === true) {
+      try {
+        shareUrl = await shareAgent(activeAgent.id);
+      } catch (error) {
+        logError(`Chat-Share failed: ${error?.message || String(error)}`);
+      }
+    }
+
     await pruneOnce();
-    stdout.write(JSON.stringify({ answer, agentId: activeAgent.id }) + "\n");
-    return { ok: true, answer, agentId: activeAgent.id };
+    const resultPayload = { answer, agentId: activeAgent.id, ...(shareUrl ? { shareUrl } : {}) };
+    stdout.write(JSON.stringify(resultPayload) + "\n");
+    return { ok: true, ...resultPayload };
   } catch (error) {
     const message = error?.message || String(error);
     logError(message);

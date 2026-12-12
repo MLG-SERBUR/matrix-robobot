@@ -31,6 +31,17 @@ class AIServiceTest {
     }
 
     @Test
+    void paseoShareLinkFollowsProviderModelLine() {
+        AIService service = new AIService(null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null);
+        String answer = service.appendMessageLink("answer", "!room:example.org", "$event", "Paseo",
+                "opencode/model", "https://chat-share.pages.dev/#owner/gist");
+
+        assertEquals("answer\n\n_Paseo / opencode/model_\n\nhttps://chat-share.pages.dev/#owner/gist\n\n"
+                + "https://matrix.to/#/!room:example.org/$event", answer);
+    }
+
+    @Test
     void paseoImageCollectionRequiresAHistoryBound() {
         assertFalse(AIService.shouldCollectImagesForBoundedHistory(-1, -1, null, null));
         assertTrue(AIService.shouldCollectImagesForBoundedHistory(24, -1, null, null));
@@ -142,11 +153,21 @@ class AIServiceTest {
         PaseoDaemonClient.QueryResult r1 = PaseoDaemonClient.parseBridgeResult(withAgent);
         assertEquals("hi", r1.answer());
         assertEquals("a1", r1.agentId());
+        assertNull(r1.shareUrl());
 
         JsonNode withoutAgent = mapper.readTree("{\"answer\":\"hi\"}");
         PaseoDaemonClient.QueryResult r2 = PaseoDaemonClient.parseBridgeResult(withoutAgent);
         assertEquals("hi", r2.answer());
         assertNull(r2.agentId());
+
+        JsonNode withShare = mapper.readTree(
+                "{\"answer\":\"hi\",\"agentId\":\"a1\",\"shareUrl\":\"https://chat-share.pages.dev/#owner/gist\"}");
+        PaseoDaemonClient.QueryResult r3 = PaseoDaemonClient.parseBridgeResult(withShare);
+        assertEquals("https://chat-share.pages.dev/#owner/gist", r3.shareUrl());
+
+        JsonNode invalidShare = mapper.readTree(
+                "{\"answer\":\"hi\",\"agentId\":\"a1\",\"shareUrl\":\"not a url\"}");
+        assertNull(PaseoDaemonClient.parseBridgeResult(invalidShare).shareUrl());
 
         JsonNode blankAnswer = mapper.readTree("{\"answer\":\"  \",\"agentId\":\"a1\"}");
         assertThrows(IOException.class, () -> PaseoDaemonClient.parseBridgeResult(blankAnswer));
