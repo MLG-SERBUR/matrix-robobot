@@ -26,12 +26,12 @@ import org.junit.jupiter.api.Test;
 class ImageSummaryServiceTest {
 
     @Test
-    void cleanSummaryStripsThinkingQuotesAndExtraSentences() {
-        assertEquals("A cat sleeps on a sofa.",
+    void cleanSummaryStripsThinkingAndCapsWordCount() {
+        assertEquals("A cat sleeps on a sofa. It is grey.",
                 ImageSummaryService.cleanSummary("<think>weighing</think>  A cat sleeps on a sofa. It is grey."));
-        assertEquals("A red car on a road.",
+        assertEquals("\"A red car on a road.\"",
                 ImageSummaryService.cleanSummary("\"A red car on a road.\""));
-        assertEquals("Line one line two",
+        assertEquals("Line one\n  line   two",
                 ImageSummaryService.cleanSummary("Line one\n  line   two"));
     }
 
@@ -96,7 +96,8 @@ class ImageSummaryServiceTest {
                 "data:image/png;base64,iVBORw0KGgo=");
         assertEquals("qwen/qwen3.8-27b", payload.get("model"));
         assertEquals("none", payload.get("reasoning_effort"));
-        assertEquals(80, payload.get("max_tokens"));
+        assertEquals(AIService.GROQ_QWEN_MAX_TOKENS, payload.get("max_tokens"));
+        assertEquals(0.0, payload.get("temperature"));
         assertEquals(false, payload.get("stream"));
 
         @SuppressWarnings("unchecked")
@@ -117,7 +118,8 @@ class ImageSummaryServiceTest {
                         "k", "qwen3-vl:4b"),
                 "data:image/png;base64,iVBORw0KGgo=");
         assertEquals("qwen3-vl:4b", ollamaPayload.get("model"));
-        assertEquals(80, ollamaPayload.get("max_tokens"));
+        assertFalse(ollamaPayload.containsKey("max_tokens"));
+        assertEquals(0.0, ollamaPayload.get("temperature"));
         assertFalse(ollamaPayload.containsKey("reasoning_effort"));
     }
 
@@ -197,7 +199,7 @@ class ImageSummaryServiceTest {
             assertTrue(service.enqueue("mxc://example.org/abc", image, captions::add));
             assertFalse(service.enqueue("mxc://example.org/abc", image, captions::add));
             String summary = awaitSummary(service, "mxc://example.org/abc");
-            assertEquals("A cat sleeps on a sofa.", summary);
+            assertEquals("A cat sleeps on a sofa. Extra sentence.", summary);
             assertEquals(List.of(summary, summary), captions);
             assertEquals(2, hits.get());
             assertTrue(requestBodies.get(1).contains("data:image/png;base64,"), requestBodies.get(1));

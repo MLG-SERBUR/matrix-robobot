@@ -89,7 +89,7 @@ public final class ImageSummaryService {
                     + "Do not start with \"This image shows\" or similar. "
                     + "Describe only what is visible. Output the hint only.";
     static final int MAX_ATTEMPTS = 5;
-    static final int MAX_SUMMARY_WORDS = 50;
+    static final int MAX_SUMMARY_WORDS = 100;
 
     private static final Pattern TRY_AGAIN_PATTERN =
             Pattern.compile("try again in\\s*([0-9]+(?:\\.[0-9]+)?)\\s*s", Pattern.CASE_INSENSITIVE);
@@ -329,8 +329,7 @@ public final class ImageSummaryService {
         messages.add(user);
         payload.put("messages", messages);
         payload.put("stream", false);
-        payload.put("temperature", 0.2);
-        payload.put("max_tokens", 80);
+        payload.put("temperature", 0.0);
         // Groq-specific thinking control; other providers may reject unknown fields.
         if ("groq".equals(target.provider()) && AIService.isGroqQwenModel(target.model())) {
             AIService.applyGroqQwenNonThinkingDefaults(payload);
@@ -383,24 +382,15 @@ public final class ImageSummaryService {
 
     static String cleanSummary(String raw) {
         if (raw == null) return null;
-        String text = THINK_PATTERN.matcher(raw).replaceAll(" ").replaceAll("\\s+", " ").trim();
-        if (text.length() >= 2 && text.startsWith("\"") && text.endsWith("\"")) {
-            text = text.substring(1, text.length() - 1).trim();
-        }
-        int sentenceEnd = -1;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if ((c == '.' || c == '!' || c == '?') && (i + 1 == text.length() || text.charAt(i + 1) == ' ')) {
-                sentenceEnd = i;
-                break;
-            }
-        }
-        if (sentenceEnd >= 0 && sentenceEnd + 1 < text.length()) {
-            text = text.substring(0, sentenceEnd + 1);
+        String text = raw.strip();
+        java.util.regex.Matcher think = THINK_PATTERN.matcher(text);
+        if (think.find()) {
+            System.out.println("ImageSummary: stripped thinking from summary: " + truncate(text, 200));
+            text = think.replaceAll(" ").replaceAll("\\s+", " ").trim();
         }
         String[] words = text.split("\\s+");
         if (words.length > MAX_SUMMARY_WORDS) {
-            text = String.join(" ", java.util.Arrays.copyOf(words, MAX_SUMMARY_WORDS));
+            return String.join(" ", java.util.Arrays.copyOf(words, MAX_SUMMARY_WORDS));
         }
         return text;
     }
