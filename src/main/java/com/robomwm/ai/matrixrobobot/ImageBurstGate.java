@@ -4,7 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 final class ImageBurstGate {
-    static final int MAX_CONSECUTIVE_IMAGES = 4;
+    static final int MAX_CONSECUTIVE_IMAGES = 3;
     static final long WINDOW_MILLIS = 5 * 60 * 1000L;
     private static final int MAX_TRACKED_EVENTS = 10_000;
 

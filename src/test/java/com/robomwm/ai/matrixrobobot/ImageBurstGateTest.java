@@ -8,37 +8,37 @@ import org.junit.jupiter.api.Test;
 class ImageBurstGateTest {
 
     @Test
-    void allowsFourConsecutiveImagesThenSkips() {
+    void allowsThreeConsecutiveImagesThenSkips() {
         ImageBurstGate gate = new ImageBurstGate();
         long start = 1_000_000L;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 3; i++) {
             assertTrue(gate.allow("!room:x", "$a" + i, "@alice:x", start + i));
         }
+        assertFalse(gate.allow("!room:x", "$a3", "@alice:x", start + 3));
         assertFalse(gate.allow("!room:x", "$a4", "@alice:x", start + 4));
-        assertFalse(gate.allow("!room:x", "$a5", "@alice:x", start + 5));
     }
 
     @Test
     void anotherSenderResetsStreak() {
         ImageBurstGate gate = new ImageBurstGate();
         long start = 1_000_000L;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 3; i++) {
             assertTrue(gate.allow("!room:x", "$a" + i, "@alice:x", start + i));
         }
-        assertFalse(gate.allow("!room:x", "$a4", "@alice:x", start + 4));
-        assertTrue(gate.allow("!room:x", "$b0", "@bob:x", start + 5));
-        assertTrue(gate.allow("!room:x", "$a5", "@alice:x", start + 6));
+        assertFalse(gate.allow("!room:x", "$a3", "@alice:x", start + 3));
+        assertTrue(gate.allow("!room:x", "$b0", "@bob:x", start + 4));
+        assertTrue(gate.allow("!room:x", "$a4", "@alice:x", start + 5));
     }
 
     @Test
     void fiveMinuteGapResetsStreak() {
         ImageBurstGate gate = new ImageBurstGate();
         long start = 1_000_000L;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 3; i++) {
             assertTrue(gate.allow("!room:x", "$a" + i, "@alice:x", start + i));
         }
-        assertFalse(gate.allow("!room:x", "$a4", "@alice:x", start + 4));
-        assertTrue(gate.allow("!room:x", "$a5", "@alice:x",
+        assertFalse(gate.allow("!room:x", "$a3", "@alice:x", start + 3));
+        assertTrue(gate.allow("!room:x", "$a4", "@alice:x",
                 start + ImageBurstGate.WINDOW_MILLIS + 5_000L));
     }
 
@@ -48,10 +48,9 @@ class ImageBurstGateTest {
         long start = 1_000_000L;
         assertTrue(gate.allow("!room:x", "$a0", "@alice:x", start));
         assertTrue(gate.allow("!room:x", "$a1", "@alice:x", start + 1));
-        assertTrue(gate.allow("!room:x", "$a2", "@alice:x", start + 2));
-        assertTrue(gate.allow("!room:x", "$a1", "@alice:x", start + 3));
-        assertTrue(gate.allow("!room:x", "$a3", "@alice:x", start + 4));
-        assertFalse(gate.allow("!room:x", "$a4", "@alice:x", start + 5));
+        assertTrue(gate.allow("!room:x", "$a1", "@alice:x", start + 2));
+        assertTrue(gate.allow("!room:x", "$a2", "@alice:x", start + 3));
+        assertFalse(gate.allow("!room:x", "$a3", "@alice:x", start + 4));
     }
 
     @Test

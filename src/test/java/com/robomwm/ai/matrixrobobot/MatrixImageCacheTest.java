@@ -127,7 +127,7 @@ class MatrixImageCacheTest {
     }
 
     @Test
-    void prefetchSkipsBurstAfterFourImagesFromSameSender() throws Exception {
+    void prefetchSkipsBurstAfterThreeImagesFromSameSender() throws Exception {
         byte[] png = new byte[] { (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3 };
         AtomicInteger summaryHits = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -162,16 +162,17 @@ class MatrixImageCacheTest {
                 cache.prefetch("!room:x", "$burst" + i, "@alice:x", start + i,
                         "mxc://example.org/burst" + i, false);
             }
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < 3; i++) {
                 awaitSummary(cache, "mxc://example.org/burst" + i);
             }
             Thread.sleep(300);
+            assertEquals(null, cache.summaryFor("mxc://example.org/burst3"));
             assertEquals(null, cache.summaryFor("mxc://example.org/burst4"));
-            assertEquals(4, summaryHits.get());
+            assertEquals(3, summaryHits.get());
 
             cache.prefetch("!room:x", "$other", "@bob:x", start + 10, "mxc://example.org/other", false);
             awaitSummary(cache, "mxc://example.org/other");
-            assertEquals(5, summaryHits.get());
+            assertEquals(4, summaryHits.get());
         } finally {
             summaries.shutdown();
             server.stop(0);
