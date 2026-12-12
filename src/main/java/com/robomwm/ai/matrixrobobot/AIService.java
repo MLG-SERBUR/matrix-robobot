@@ -885,7 +885,7 @@ public class AIService {
                         () -> paseoClient.query(paseoPrompt, systemPrompt, List.of(), timeoutSeconds, abortFlag, null, true));
                 String raw = paseoResult.answer();
                 raw = linkTopicTimestamps(raw, history.logs, history.eventIds, exportRoomId);
-                String answer = appendMessageLink(raw, exportRoomId, firstEventId, "Paseo", paseoClient.provider(),
+                String answer = appendMessageLink(raw, exportRoomId, firstEventId, "Paseo", paseoResult.provider(),
                         paseoResult.shareUrl());
                 if (footer != null && !footer.isEmpty()) answer = answer + "\n\n" + footer;
                 java.util.Map<String, Object> extra = attachPaseoAgentId(threadExtraContent.get(), paseoResult.agentId());

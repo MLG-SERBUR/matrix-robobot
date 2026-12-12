@@ -69,11 +69,15 @@ public class MatrixRobobot {
         public java.util.List<String> ollamaModels;
         public java.util.List<String> sambaNovaModels;
         public String paseoProvider;
+        public java.util.List<String> paseoFallbackProviders;
         // Each entry: "provider:model", e.g. "groq:qwen/qwen3.8-27b". Tried in order.
         public java.util.List<String> imageSummaryModels;
+        public java.util.List<ScheduledDmService.ScheduledDm> scheduledDms;
     }
 
     private static final String DEFAULT_PASEO_PROVIDER = "opencode/hy4-flash-free";
+    private static final java.util.List<String> DEFAULT_PASEO_FALLBACK_PROVIDERS = java.util.List.of(
+            "opencode/deepseek-v4.1-flash-free", "opencode/iceman-free", "opencode/muse-ember-1.1-free");
     private static final String DEFAULT_IMAGE_SUMMARY_TARGET = "groq:qwen/qwen3.8-27b";
     private static final Map<String, AtomicBoolean> runningOperations = new ConcurrentHashMap<>();
 
@@ -127,6 +131,9 @@ public class MatrixRobobot {
                 config, runningOperations);
         String paseoProvider = config.paseoProvider == null || config.paseoProvider.isBlank()
                 ? DEFAULT_PASEO_PROVIDER : config.paseoProvider;
+        java.util.List<String> paseoFallbackProviders = config.paseoFallbackProviders == null
+                || config.paseoFallbackProviders.isEmpty()
+                        ? DEFAULT_PASEO_FALLBACK_PROVIDERS : config.paseoFallbackProviders;
         MatrixImageCache matrixImageCache = new MatrixImageCache(client, url, config.accessToken);
         Map<String, String> imageSummaryKeys = new HashMap<>();
         imageSummaryKeys.put("groq", config.groqApiKey);
@@ -166,6 +173,7 @@ public class MatrixRobobot {
         historyManager.setImageCache(matrixImageCache);
         PaseoDaemonClient paseoClient = new PaseoDaemonClient(
                 java.util.List.of("node", "paseo-bridge/paseo-bridge.mjs"), paseoProvider,
+                paseoFallbackProviders,
                 System.getProperty("user.dir"));
         AIService aiService = new AIService(client, mapper, url, config.accessToken,
                 config.cerebrasApiKey, config.groqApiKey, config.openrouterApiKey, config.freeLlmApiKey,
@@ -192,6 +200,9 @@ public class MatrixRobobot {
         ShushReactionService shushReactionService = new ShushReactionService(matrixClient);
         // NEW: DowntimeVerificationService for @autoplayerbot:matrix.org reports
         DowntimeVerificationService downtimeService = new DowntimeVerificationService(matrixClient);
+
+        ScheduledDmService scheduledDmService = new ScheduledDmService(matrixClient);
+        scheduledDmService.start(config.scheduledDms);
 
         String userId = matrixClient.getUserId();
 

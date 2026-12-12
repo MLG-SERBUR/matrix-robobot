@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -334,6 +335,142 @@ public class MatrixClient {
         } catch (Exception e) {
             System.out.println("Error leaving room: " + e.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * Ensure a direct-message room exists with a user.
+     * Reuses an existing joined DM from m.direct account data when possible.
+     */
+    public synchronized String ensureDirectRoom(String userId) {
+        if (userId == null || userId.isBlank()) return null;
+        String existing = findDirectRoom(userId);
+        if (existing != null) {
+            joinRoom(existing); // idempotent; also ensures we're in it
+            return existing;
+        }
+
+        String created = createDirectRoom(userId);
+        if (created == null) return null;
+        recordDirectRoom(userId, created);
+        return created;
+    }
+
+    private String findDirectRoom(String userId) {
+        try {
+            String encodedUser = URLEncoder.encode(getUserIdOrEmpty(), StandardCharsets.UTF_8);
+            if (encodedUser.isEmpty()) return null;
+            String url = homeserverUrl + "/_matrix/client/v3/user/" + encodedUser + "/account_data/m.direct";
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Authorization", "Bearer " + accessToken)
+                    .timeout(Duration.ofSeconds(30))
+                    .GET()
+                    .build();
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) return null;
+            JsonNode root = mapper.readTree(response.body());
+            JsonNode rooms = root.path(userId);
+            if (!rooms.isArray()) return null;
+            java.util.List<String> joined = getJoinedRooms();
+            for (JsonNode roomNode : rooms) {
+                String roomId = roomNode.asText(null);
+                if (roomId == null) continue;
+                if (joined.contains(roomId)) {
+                    return roomId;
+                }
+            }
+        } catch (Exception e) {
+            System.out.println("Error finding direct room for " + userId + ": " + e.getMessage());
+        }
+        return null;
+    }
+
+    private String getUserIdOrEmpty() {
+        String id = getUserId();
+        return id == null ? "" : id;
+    }
+
+    private String createDirectRoom(String userId) {
+        try {
+            Map<String, Object> payload = new HashMap<>();
+            payload.put("invite", java.util.List.of(userId));
+            payload.put("is_direct", true);
+            payload.put("preset", "trusted_private_chat");
+            payload.put("visibility", "private");
+            String json = mapper.writeValueAsString(payload);
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(homeserverUrl + "/_matrix/client/v3/createRoom"))
+                    .header("Authorization", "Bearer " + accessToken)
+                    .header("Content-Type", "application/json")
+                    .timeout(Duration.ofSeconds(30))
+                    .POST(HttpRequest.BodyPublishers.ofString(json))
+                    .build();
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                System.out.println("Failed to create direct room for " + userId + ": "
+                        + response.statusCode() + " - " + response.body());
+                return null;
+            }
+            String roomId = mapper.readTree(response.body()).path("room_id").asText(null);
+            System.out.println("Created direct room for " + userId + ": " + roomId);
+            return roomId;
+        } catch (Exception e) {
+            System.out.println("Error creating direct room for " + userId + ": " + e.getMessage());
+            return null;
+        }
+    }
+
+    private void recordDirectRoom(String userId, String roomId) {
+        try {
+            String myUserId = getUserIdOrEmpty();
+            if (myUserId.isEmpty()) return;
+            String encodedUser = URLEncoder.encode(myUserId, StandardCharsets.UTF_8);
+            String url = homeserverUrl + "/_matrix/client/v3/user/" + encodedUser + "/account_data/m.direct";
+
+            Map<String, java.util.List<String>> directMap = new HashMap<>();
+            // read existing
+            HttpRequest getReq = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Authorization", "Bearer " + accessToken)
+                    .timeout(Duration.ofSeconds(30))
+                    .GET()
+                    .build();
+            HttpResponse<String> getResp = httpClient.send(getReq, HttpResponse.BodyHandlers.ofString());
+            if (getResp.statusCode() == 200) {
+                JsonNode root = mapper.readTree(getResp.body());
+                Iterator<Map.Entry<String, JsonNode>> fields = root.fields();
+                while (fields.hasNext()) {
+                    Map.Entry<String, JsonNode> f = fields.next();
+                    if (f.getValue().isArray()) {
+                        java.util.List<String> ids = new java.util.ArrayList<>();
+                        for (JsonNode n : f.getValue()) {
+                            if (n.isTextual()) ids.add(n.asText());
+                        }
+                        directMap.put(f.getKey(), ids);
+                    }
+                }
+            }
+
+            java.util.List<String> rooms = directMap.computeIfAbsent(userId, k -> new java.util.ArrayList<>());
+            if (!rooms.contains(roomId)) {
+                rooms.add(0, roomId);
+            }
+            String json = mapper.writeValueAsString(directMap);
+            HttpRequest putReq = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Authorization", "Bearer " + accessToken)
+                    .header("Content-Type", "application/json")
+                    .timeout(Duration.ofSeconds(30))
+                    .PUT(HttpRequest.BodyPublishers.ofString(json))
+                    .build();
+            HttpResponse<String> putResp = httpClient.send(putReq, HttpResponse.BodyHandlers.ofString());
+            if (putResp.statusCode() != 200) {
+                System.out.println("Failed to record m.direct for " + userId + ": " + putResp.statusCode());
+            }
+        } catch (Exception e) {
+            System.out.println("Error recording m.direct for " + userId + ": " + e.getMessage());
         }
     }
 

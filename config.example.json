@@ -28,5 +28,17 @@
   "ollamaModels": ["beam", "nemotron-3-ultra", "gpt-oss:120b", "gemma4:31b"],
   "sambaNovaModels": ["DeepSeek-V3.1", "gpt-oss-120b", "Meta-Llama-3.3-70B-Instruct"],
   "paseoProvider": "opencode/hy4-flash-free",
-  "imageSummaryModels": ["groq:qwen/qwen3.8-27b"]
+  "paseoFallbackProviders": ["opencode/deepseek-v4.1-flash-free", "opencode/iceman-free", "opencode/muse-ember-1.1-free"],
+  "imageSummaryModels": ["groq:qwen/qwen3.8-27b"],
+  "scheduledDms": [
+    {
+      "name": "linux vrc reminder",
+      "userId": "@buynbadrah1:is.a.kittey.cat:3",
+      "message": "linux vrc",
+      "dayOfWeek": "SUNDAY",
+      "hour": 22,
+      "minute": 0,
+      "timezone": "Asia/Singapore"
+    }
+  ]
 }
