@@ -2295,9 +2295,13 @@ public class AIService {
             String model, String shareUrl) {
         String footer = "";
         if (provider != null && !provider.isEmpty() && model != null && !model.isEmpty()) {
-            footer += "\n\n_" + provider + " / " + model + "_";
-        }
-        if (shareUrl != null && !shareUrl.isBlank()) {
+            String label = provider + " / " + model;
+            if (shareUrl != null && !shareUrl.isBlank()) {
+                footer += "\n\n_[" + label + "](" + shareUrl + ")_";
+            } else {
+                footer += "\n\n_" + label + "_";
+            }
+        } else if (shareUrl != null && !shareUrl.isBlank()) {
             footer += "\n\n" + shareUrl;
         }
         if (firstEventId != null) {

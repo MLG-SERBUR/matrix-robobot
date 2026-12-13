@@ -31,13 +31,13 @@ class AIServiceTest {
     }
 
     @Test
-    void paseoShareLinkFollowsProviderModelLine() {
+    void paseoShareLinkWrapsProviderModelLine() {
         AIService service = new AIService(null, null, null, null, null, null, null, null, null, null,
                 null, null, null, null, null);
         String answer = service.appendMessageLink("answer", "!room:example.org", "$event", "Paseo",
                 "opencode/model", "https://chat-share.pages.dev/#owner/gist");
 
-        assertEquals("answer\n\n_Paseo / opencode/model_\n\nhttps://chat-share.pages.dev/#owner/gist\n\n"
+        assertEquals("answer\n\n_[Paseo / opencode/model](https://chat-share.pages.dev/#owner/gist)_\n\n"
                 + "https://matrix.to/#/!room:example.org/$event", answer);
     }
 

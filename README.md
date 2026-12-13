@@ -53,7 +53,7 @@ Create a `config.json` file in the same directory as the JAR:
 - `paseoProvider`: Paseo provider/model used for bounded AI queries and automatic TLDRs when their selected history contains images (defaults to `opencode/hy4-flash-free`).
 - `paseoFallbackProviders`: Paseo models tried in order when the selected model reports a usage limit (defaults to DeepSeek V4.1 Flash Free, Iceman Free, and Muse Ember 1.1 Free).
 
-Paseo image queries require Node.js/npm and a running Paseo daemon. `./install_service.sh` installs the bridge dependency; the daemon defaults to `ws://127.0.0.1:6767/ws`. To override the connection, create `~/.config/matrix-robobot/paseo.env` with `PASEO_WS_URL=...` and, when needed, `PASEO_DAEMON_PASSWORD=...`. Requests without images and unbounded history continue to use the configured AI provider chain. When the `chat-share` Paseo plugin is installed and enabled, Paseo summaries include the shared conversation link after the Paseo/model footer.
+Paseo image queries require Node.js/npm and a running Paseo daemon. `./install_service.sh` installs the bridge dependency; the daemon defaults to `ws://127.0.0.1:6767/ws`. To override the connection, create `~/.config/matrix-robobot/paseo.env` with `PASEO_WS_URL=...` and, when needed, `PASEO_DAEMON_PASSWORD=...`. Requests without images and unbounded history continue to use the configured AI provider chain. When the `chat-share` Paseo plugin is installed and enabled, the Paseo/model footer links to the shared conversation.
 
 ## Commands
 
