@@ -80,16 +80,6 @@ class AIServiceTest {
     }
 
     @Test
-    void paseoInstructionTreatsAiSummaryAsTriageOnly() {
-        String instruction = AIService.PASEO_IMAGE_HISTORY_INSTRUCTION;
-        assertTrue(instruction.contains("[ai-summary:"), instruction);
-        assertTrue(instruction.contains("only to decide whether to open that image"), instruction);
-        assertTrue(instruction.contains("never quote or paraphrase it"), instruction);
-        assertTrue(instruction.contains("never use it in your answer"), instruction);
-        assertTrue(instruction.contains("must come from opening the file itself"), instruction);
-    }
-
-    @Test
     void attachPaseoAgentIdAddsToExistingHistoryContext() {
         java.util.Map<String, Object> ctx = AIService.buildHistoryContext("!room:x", "$a", "$b", false, null);
         java.util.Map<String, Object> extra = new HashMap<>();

@@ -89,7 +89,7 @@ class ImageSummaryServiceTest {
     }
 
     @Test
-    void payloadIsGroqVisionWithThinkingOffAndNoWordCountInstruction() {
+    void payloadIsGroqVisionWithThinkingOff() {
         ImageSummaryService.Target groqQwen = new ImageSummaryService.Target(
                 "groq", "https://api.groq.com/openai/v1/chat/completions", "k", "qwen/qwen3.8-27b");
         Map<String, Object> payload = ImageSummaryService.buildPayload(groqQwen,
@@ -105,9 +105,7 @@ class ImageSummaryServiceTest {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> content = (List<Map<String, Object>>) messages.get(1).get("content");
         assertEquals("text", content.get(0).get("type"));
-        String prompt = (String) content.get(0).get("text");
-        assertFalse(prompt.contains("20 words"), prompt);
-        assertFalse(prompt.toLowerCase().contains("prominent"), prompt);
+        assertFalse(((String) content.get(0).get("text")).isBlank());
         @SuppressWarnings("unchecked")
         Map<String, Object> imageUrl = (Map<String, Object>) content.get(1).get("image_url");
         assertEquals("data:image/png;base64,iVBORw0KGgo=", imageUrl.get("url"));

@@ -37,13 +37,14 @@ public class AIService {
     static final String PASEO_IMAGE_HISTORY_INSTRUCTION =
             "Image messages in history may include cached file paths like [image file=data/matrix-images/...], "
                     + "the poster's caption after the path, and an optional [ai-summary: \"...\"] hint written "
-                    + "by another model. Open an image when surrounding text refers to it, when its ai-summary "
+                    + "by a smaller vision model that can be inaccurate or misidentify apps and details. "
+                    + "Open an image when surrounding text refers to it, when its ai-summary "
                     + "suggests information relevant to the request, or when its ai-summary suggests a standalone "
                     + "fact, resource, solution, or project progress worth reporting even if nobody discussed the "
                     + "image. Use an ai-summary only to decide whether to open that image: never treat it as fact, "
                     + "never quote or paraphrase it, and never use it in your answer. Everything you report about "
                     + "an image must come from opening the file itself. If you do not open an image, do not mention "
-                    + "it. Do not guess contents from filenames or neighbouring messages.";
+                    + "it or any detail from its ai-summary. Do not guess contents from filenames or neighbouring messages.";
 
     protected static final long STATUS_UPDATE_INTERVAL_MS = 5000; // 5 seconds
     protected final HttpClient client;
