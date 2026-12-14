@@ -1,9 +1,5 @@
 package com.robomwm.ai.matrixrobobot;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -30,9 +26,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.function.Consumer;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /**
  * Background one-sentence image summaries via vision providers, persisted by
@@ -76,18 +76,18 @@ public final class ImageSummaryService {
     }
 
     static final String SYSTEM_PROMPT =
-            "You write a short hint about an image. "
-                    + "A reader will use it only to decide whether to open the full image. "
+            "Output only an image description. "
                     + "Caveman style: Terse like caveman. Technical substance exact. Only fluff die. "
                     + "Drop: articles, filler (just/really/basically), pleasantries, hedging. "
                     + "Fragments OK. Short synonyms.";
     static final String USER_PROMPT =
-            "Caveman style. In one short hint, describe the main content of this image. "
-                    + "Begin with the main subject or action and the most identifying detail, "
-                    + "such as the kind of image, a name, title, product, or the topic of its main text. "
-                    + "Prefer identifying details over background decoration. "
-                    + "Do not start with \"This image shows\" or similar. "
-                    + "Describe only what is visible. Output the hint only.";
+            "Describe what this image is "
+                    + "so the reader can decide whether to open it. "
+                    + "Do not describe every visible detail. "
+                    + "Base it only on what is visible; do not invent text or context. "
+                    + "Use caveman style. Like a chat preview, not an accessibility description. "
+                    + "One sentence max, or a shorter phrase. "
+                    + "Output no more than one sentence only.";
     static final int MAX_ATTEMPTS = 5;
     static final int MAX_SUMMARY_WORDS = 100;
 
