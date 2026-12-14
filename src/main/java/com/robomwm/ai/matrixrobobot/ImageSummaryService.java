@@ -76,18 +76,17 @@ public final class ImageSummaryService {
     }
 
     static final String SYSTEM_PROMPT =
-            "Output only an image description. "
-                    + "Caveman style: Terse like caveman. Technical substance exact. Only fluff die. "
-                    + "Drop: articles, filler (just/really/basically), pleasantries, hedging. "
-                    + "Fragments OK. Short synonyms.";
+            "Output only a short image caption answering 'what is this?'. "
+                    + "Style: terse, fragments OK, short synonyms. "
+                    + "Technical substance exact. Only fluff die. "
+                    + "Drop articles, filler (just/really/basically), pleasantries, hedging.";
     static final String USER_PROMPT =
-            "Describe what this image is "
-                    + "so the reader can decide whether to open it. "
-                    + "Do not describe every visible detail. "
-                    + "Base it only on what is visible; do not invent text or context. "
-                    + "Use caveman style. Like a chat preview, not an accessibility description. "
-                    + "One sentence max, or a shorter phrase. "
-                    + "Output no more than one sentence only.";
+            "Caption this image as a short chat reply to 'what is this?'. "
+                    + "One noun phrase, not a sentence. Main subject first. "
+                    + "Add one detail only when the subject would be unclear without it. "
+                    + "Photo: the object or action. Screenshot: app plus screen or key text. "
+                    + "Visible content only; do not invent text or context. "
+                    + "Stop after the subject.";
     static final int MAX_ATTEMPTS = 5;
     static final int MAX_SUMMARY_WORDS = 100;
 
