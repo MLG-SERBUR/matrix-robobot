@@ -643,12 +643,8 @@ public class AIService {
                 return;
             }
 
-            {
-                int gatheredCount = history.logs.size();
-                String dualTokens = formatRequestTokenEstimates(question, history.logs, promptPrefix);
-                String finalGatherMsg = gatherMsg + " Gathered " + gatheredCount + " messages (" + dualTokens + "). Now querying AI provider...";
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId, finalGatherMsg);
-            }
+            updateGatheredNotice(matrixClient, responseRoomId, exportRoomId, statusEventId, history, null,
+                    formatRequestTokenEstimates(question, history.logs, promptPrefix));
 
             performAIQuery(responseRoomId, exportRoomId, history, question, promptPrefix, abortFlag, preferredBackend, null, AI_TIMEOUT_SECONDS, statusEventId, null);
 
@@ -715,6 +711,8 @@ public class AIService {
             }
 
             // Apply quality filter
+            String rangeStartEventId = firstRangeEventId(history);
+            String rangeStartLabel = firstRangeLabel(history);
             history = filterHistoryUserMessages(history, QUALITY_FILTER_USER);
 
             if (history.logs.isEmpty()) {
@@ -728,12 +726,9 @@ public class AIService {
                 return;
             }
 
-            {
-                int gatheredCount = history.logs.size();
-                String dualTokens = formatRequestTokenEstimates(question, history.logs, promptPrefix);
-                String finalGatherMsg = gatherMsg + " Gathered " + gatheredCount + " messages (" + dualTokens + "). Now querying AI provider...";
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId, finalGatherMsg);
-            }
+            updateGatheredNotice(matrixClient, responseRoomId, exportRoomId, statusEventId, history.logs.size(),
+                    rangeStartEventId, rangeStartLabel, null,
+                    formatRequestTokenEstimates(question, history.logs, promptPrefix));
 
             performAIQuery(responseRoomId, exportRoomId, history, question, promptPrefix, abortFlag, preferredBackend, null, AI_TIMEOUT_SECONDS, statusEventId, null, true);
 
@@ -1805,12 +1800,8 @@ public class AIService {
                 return;
             }
 
-            {
-                int gatheredCount = result.logs.size();
-                String dualTokens = formatDualTokenEstimates(String.join("\n", result.logs));
-                String finalGatherMsg = gatherMsg + " Gathered " + gatheredCount + " messages (" + dualTokens + "). Now querying AI provider...";
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId, finalGatherMsg);
-            }
+            updateGatheredNotice(matrixClient, responseRoomId, exportRoomId, statusEventId, result, null,
+                    formatDualTokenEstimates(String.join("\n", result.logs)));
 
             performAIQuery(responseRoomId, exportRoomId, result, question, promptPrefix, abortFlag, Backend.AUTO, null, AI_TIMEOUT_SECONDS, statusEventId, null);
 
@@ -1873,6 +1864,8 @@ public class AIService {
             }
 
             // Apply quality filter
+            String rangeStartEventId = firstRangeEventId(result);
+            String rangeStartLabel = firstRangeLabel(result);
             result = filterHistoryUserMessages(result, QUALITY_FILTER_USER);
 
             if (result.logs.isEmpty()) {
@@ -1881,12 +1874,9 @@ public class AIService {
                 return;
             }
 
-            {
-                int gatheredCount = result.logs.size();
-                String dualTokens = formatDualTokenEstimates(String.join("\n", result.logs));
-                String finalGatherMsg = gatherMsg + " Gathered " + gatheredCount + " messages (" + dualTokens + "). Now querying AI provider...";
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId, finalGatherMsg);
-            }
+            updateGatheredNotice(matrixClient, responseRoomId, exportRoomId, statusEventId, result.logs.size(),
+                    rangeStartEventId, rangeStartLabel, null,
+                    formatDualTokenEstimates(String.join("\n", result.logs)));
 
             performAIQuery(responseRoomId, exportRoomId, result, question, promptPrefix, abortFlag, Backend.AUTO, null, AI_TIMEOUT_SECONDS, statusEventId, null, true);
 
@@ -1947,12 +1937,8 @@ public class AIService {
                 return;
             }
 
-            {
-                int gatheredCount = history.logs.size();
-                String dualTokens = formatRequestTokenEstimates(question, history.logs, promptPrefix);
-                String finalGatherMsg = gatherMsg + " Gathered " + gatheredCount + " messages (" + dualTokens + "). Now querying AI provider...";
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId, finalGatherMsg);
-            }
+            updateGatheredNotice(matrixClient, responseRoomId, exportRoomId, statusEventId, history, null,
+                    formatRequestTokenEstimates(question, history.logs, promptPrefix));
 
             performAIQuery(responseRoomId, exportRoomId, history, question, promptPrefix, abortFlag, preferredBackend, forcedModel, timeoutSeconds, statusEventId, null, false, false, fromToken, zoneId);
 
@@ -2008,6 +1994,8 @@ public class AIService {
             }
 
             // Apply quality filter
+            String rangeStartEventId = firstRangeEventId(history);
+            String rangeStartLabel = firstRangeLabel(history);
             history = filterHistoryUserMessages(history, QUALITY_FILTER_USER);
 
             if (history.logs.isEmpty()) {
@@ -2016,12 +2004,9 @@ public class AIService {
                 return;
             }
 
-            {
-                int gatheredCount = history.logs.size();
-                String dualTokens = formatRequestTokenEstimates(question, history.logs, promptPrefix);
-                String finalGatherMsg = gatherMsg + " Gathered " + gatheredCount + " messages (" + dualTokens + "). Now querying AI provider...";
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId, finalGatherMsg);
-            }
+            updateGatheredNotice(matrixClient, responseRoomId, exportRoomId, statusEventId, history.logs.size(),
+                    rangeStartEventId, rangeStartLabel, null,
+                    formatRequestTokenEstimates(question, history.logs, promptPrefix));
 
             performAIQuery(responseRoomId, exportRoomId, history, question, promptPrefix, abortFlag, preferredBackend, forcedModel, timeoutSeconds, statusEventId, null, true, false, fromToken, zoneId);
 
@@ -2305,11 +2290,62 @@ public class AIService {
         } else if (shareUrl != null && !shareUrl.isBlank()) {
             footer += "\n\n" + shareUrl;
         }
-        if (firstEventId != null) {
-            String messageLink = "https://matrix.to/#/" + exportRoomId + "/" + firstEventId;
-            footer += "\n\n" + messageLink;
-        }
         return aiAnswer + footer;
+    }
+
+    private static void updateGatheredNotice(MatrixClient matrixClient, String responseRoomId, String exportRoomId,
+            String statusEventId, RoomHistoryManager.ChatLogsResult history, String targetUserDisplayName,
+            String dualTokens) {
+        int gatheredCount = history != null && history.logs != null ? history.logs.size() : 0;
+        updateGatheredNotice(matrixClient, responseRoomId, exportRoomId, statusEventId, gatheredCount,
+                firstRangeEventId(history), firstRangeLabel(history), targetUserDisplayName, dualTokens);
+    }
+
+    private static void updateGatheredNotice(MatrixClient matrixClient, String responseRoomId, String exportRoomId,
+            String statusEventId, int gatheredCount, String rangeStartEventId, String rangeStartLabel,
+            String targetUserDisplayName, String dualTokens) {
+        String message = formatGatheredNotice(gatheredCount, exportRoomId, rangeStartEventId, rangeStartLabel,
+                targetUserDisplayName, dualTokens);
+        matrixClient.updateMarkdownNoticeMessage(responseRoomId, statusEventId, message);
+    }
+
+    static String firstRangeEventId(RoomHistoryManager.ChatLogsResult history) {
+        if (history == null) return null;
+        if (history.eventIds != null && !history.eventIds.isEmpty()
+                && history.eventIds.get(0) != null && !history.eventIds.get(0).isBlank()) {
+            return history.eventIds.get(0);
+        }
+        return (history.firstEventId != null && !history.firstEventId.isBlank()) ? history.firstEventId : null;
+    }
+
+    static String firstRangeLabel(RoomHistoryManager.ChatLogsResult history) {
+        if (history == null || history.logs == null || history.logs.isEmpty()) return null;
+        return extractFirstTimestamp(history.logs.get(0));
+    }
+
+    static String formatGatheredNotice(int gatheredCount, String exportRoomId,
+            String rangeStartEventId, String rangeStartLabel, String targetUserDisplayName, String dualTokens) {
+        String fromPart = (targetUserDisplayName != null && !targetUserDisplayName.isEmpty())
+                ? " from " + targetUserDisplayName : "";
+        String afterLinkPart = "";
+        if (rangeStartEventId != null && !rangeStartEventId.isBlank()
+                && exportRoomId != null && !exportRoomId.isBlank()) {
+            String linkLabel = (rangeStartLabel != null && !rangeStartLabel.isBlank())
+                    ? rangeStartLabel : "message";
+            String messageLink = "https://matrix.to/#/" + exportRoomId + "/" + rangeStartEventId;
+            afterLinkPart = " after [" + linkLabel + "](" + messageLink + ")";
+        }
+        return "\uD83D\uDCE8 Gathered " + gatheredCount + " messages" + fromPart + afterLinkPart
+                + " (" + dualTokens + "). Now querying AI provider...";
+    }
+
+    static String extractFirstTimestamp(String logLine) {
+        if (logLine == null || logLine.isEmpty()) return null;
+        Matcher matcher = SOURCE_TIMESTAMP_PATTERN.matcher(logLine);
+        if (!matcher.find()) return null;
+        String date = matcher.group(1);
+        String time = matcher.group(2);
+        return date != null ? (date + " " + time) : time;
     }
 
     private static final Parser MARKDOWN_PARSER = Parser.builder()
@@ -2805,6 +2841,8 @@ public class AIService {
             }
 
             // Filter to only messages from the target user
+            String rangeStartEventId = firstRangeEventId(history);
+            String rangeStartLabel = firstRangeLabel(history);
             history = new RoomHistoryManager.ChatLogsResult(
                     filterOnlyUserMessages(history.logs, targetUser), history.firstEventId, history.errorMessage, history.antispamApplied);
 
@@ -2814,12 +2852,9 @@ public class AIService {
                 return;
             }
 
-            {
-                int gatheredCount = history.logs.size();
-                String dualTokens = formatRequestTokenEstimates(question, history.logs, Prompts.ASK_PREFIX);
-                String finalGatherMsg = gatherMsg + " Gathered " + gatheredCount + " messages from " + displayName + " (" + dualTokens + "). Now querying AI provider...";
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId, finalGatherMsg);
-            }
+            updateGatheredNotice(matrixClient, responseRoomId, exportRoomId, statusEventId, history.logs.size(),
+                    rangeStartEventId, rangeStartLabel, displayName,
+                    formatRequestTokenEstimates(question, history.logs, Prompts.ASK_PREFIX));
 
             performAIQuery(responseRoomId, exportRoomId, history, question, Prompts.ASK_PREFIX, abortFlag, Backend.AUTO, null, AI_TIMEOUT_SECONDS, statusEventId, null, false, false, null, zoneId);
 

@@ -18,6 +18,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.ZoneId;
+import java.util.ArrayList;
+
+import com.sun.net.httpserver.HttpServer;
 
 class AIServiceTest {
 
@@ -31,14 +37,187 @@ class AIServiceTest {
     }
 
     @Test
-    void paseoShareLinkWrapsProviderModelLine() {
+    void paseoShareLinkWrapsProviderModelLineWithoutMatrixFooterLink() {
         AIService service = new AIService(null, null, null, null, null, null, null, null, null, null,
                 null, null, null, null, null);
-        String answer = service.appendMessageLink("answer", "!room:example.org", "$event", "Paseo",
+        String shareAnswer = service.appendMessageLink("answer", "!room:example.org", "$event", "Paseo",
                 "opencode/model", "https://chat-share.pages.dev/#owner/gist");
+        String plainAnswer = service.appendMessageLink("answer", "!room:example.org", "$event", "Groq",
+                "openai/gpt-oss-120b");
 
-        assertEquals("answer\n\n_[Paseo / opencode/model](https://chat-share.pages.dev/#owner/gist)_\n\n"
-                + "https://matrix.to/#/!room:example.org/$event", answer);
+        assertEquals("answer\n\n_[Paseo / opencode/model](https://chat-share.pages.dev/#owner/gist)_", shareAnswer);
+        assertEquals("answer\n\n_Groq / openai/gpt-oss-120b_", plainAnswer);
+    }
+
+    @Test
+    void gatheredNoticeReplacesGatheringTextAndLinksFirstMessage() {
+        RoomHistoryManager.ChatLogsResult history = new RoomHistoryManager.ChatLogsResult(
+                List.of("[2026-12-14 03:50] <@alice:x> first", "[03:55] <@bob:x> second"),
+                "$wrongLast", null, List.of("$first", "$second"));
+
+        String standard = AIService.formatGatheredNotice(
+                2, "!room:example.org", AIService.firstRangeEventId(history), AIService.firstRangeLabel(history),
+                null, "~100 gpt / ~110 qwen tokens");
+        assertEquals("\uD83D\uDCE8 Gathered 2 messages after [2026-12-14 03:50](https://matrix.to/#/!room:example.org/$first)"
+                + " (~100 gpt / ~110 qwen tokens). Now querying AI provider...", standard);
+        assertFalse(standard.contains("Gathering"));
+
+        // Filtered queries keep the pre-filter range start even when filtering drops the first message.
+        String postFilterNotice = AIService.formatGatheredNotice(
+                1, "!room:example.org", "$filteredFirst", "2026-12-14 03:50", "alice",
+                "~50 gpt / ~55 qwen tokens");
+        assertEquals("\uD83D\uDCE8 Gathered 1 messages from alice after [2026-12-14 03:50](https://matrix.to/#/!room:example.org/$filteredFirst)"
+                + " (~50 gpt / ~55 qwen tokens). Now querying AI provider...", postFilterNotice);
+
+        assertEquals("\uD83D\uDCE8 Gathered 1 messages after [message](https://matrix.to/#/!room:example.org/$only)"
+                + " (~10 gpt / ~10 qwen tokens). Now querying AI provider...",
+                AIService.formatGatheredNotice(1, "!room:example.org", "$only", null, null,
+                        "~10 gpt / ~10 qwen tokens"));
+
+        assertEquals("\uD83D\uDCE8 Gathered 1 messages (~10 gpt / ~10 qwen tokens). Now querying AI provider...",
+                AIService.formatGatheredNotice(1, "!room:example.org", null, "2026-12-14 03:50", null,
+                        "~10 gpt / ~10 qwen tokens"));
+    }
+
+    @Test
+    void queryAIRemovesGatheringInEditAndMovesMatrixLinkFromResponseFooter() throws Exception {
+        long nowMs = System.currentTimeMillis();
+        long ts1 = nowMs - 300_000L;
+        long ts2 = nowMs - 60_000L;
+        String expectedTs1 = java.time.Instant.ofEpochMilli(ts1).atZone(ZoneId.of("UTC"))
+                .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd H:mm"));
+        String chunk = "{\"chunk\":["
+                + "{\"type\":\"m.room.message\",\"origin_server_ts\":" + ts2
+                + ",\"sender\":\"@bob:example.org\",\"event_id\":\"$e2\","
+                + "\"content\":{\"msgtype\":\"m.text\",\"body\":\"second\"}},"
+                + "{\"type\":\"m.room.message\",\"origin_server_ts\":" + ts1
+                + ",\"sender\":\"@alice:example.org\",\"event_id\":\"$e1\","
+                + "\"content\":{\"msgtype\":\"m.text\",\"body\":\"first\"}}"
+                + "]}";
+
+        List<JsonNode> sentEvents = runQueryWithMockMatrix(chunk, false, new ArrayList<>());
+
+        assertEquals(3, sentEvents.size());
+        assertTrue(sentEvents.get(0).path("body").asText().startsWith("\uD83D\uDCE8 Gathering "));
+
+        JsonNode editedNotice = sentEvents.get(1);
+        assertEquals("m.replace", editedNotice.path("m.relates_to").path("rel_type").asText());
+        assertEquals("$bot1", editedNotice.path("m.relates_to").path("event_id").asText());
+        JsonNode newContent = editedNotice.path("m.new_content");
+        assertEquals("m.notice", newContent.path("msgtype").asText());
+        assertEquals("org.matrix.custom.html", newContent.path("format").asText());
+        String editedBody = newContent.path("body").asText();
+        assertFalse(editedBody.contains("Gathering"));
+        assertTrue(editedBody.startsWith(
+                "\uD83D\uDCE8 Gathered 2 messages after [" + expectedTs1
+                        + "](https://matrix.to/#/!export:example.org/$e1)"),
+                editedBody);
+        assertTrue(newContent.path("formatted_body").asText()
+                .contains("<a href=\"https://matrix.to/#/!export:example.org/$e1\">"
+                        + expectedTs1 + "</a>"));
+
+        JsonNode aiResponse = sentEvents.get(2);
+        assertEquals("Summary text.\n\n_Cerebras / test-model_", aiResponse.path("body").asText());
+        assertFalse(aiResponse.path("body").asText().contains("https://matrix.to/#/"));
+    }
+
+    @Test
+    void queryAIFilteredLinksFirstFetchedEventEvenWhenFilteredOut() throws Exception {
+        long nowMs = System.currentTimeMillis();
+        long ts1 = nowMs - 300_000L;
+        long ts2 = nowMs - 60_000L;
+        String expectedTs1 = java.time.Instant.ofEpochMilli(ts1).atZone(ZoneId.of("UTC"))
+                .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd H:mm"));
+        String chunk = "{\"chunk\":["
+                + "{\"type\":\"m.room.message\",\"origin_server_ts\":" + ts2
+                + ",\"sender\":\"@kept:example.org\",\"event_id\":\"$kept1\","
+                + "\"content\":{\"msgtype\":\"m.text\",\"body\":\"kept message\"}},"
+                + "{\"type\":\"m.room.message\",\"origin_server_ts\":" + ts1
+                + ",\"sender\":\"" + AIService.QUALITY_FILTER_USER + "\",\"event_id\":\"$spam1\","
+                + "\"content\":{\"msgtype\":\"m.text\",\"body\":\"filtered first message\"}}"
+                + "]}";
+        List<String> aiLogs = new ArrayList<>();
+
+        List<JsonNode> sentEvents = runQueryWithMockMatrix(chunk, true, aiLogs);
+
+        assertEquals(1, aiLogs.size());
+        assertTrue(aiLogs.get(0).contains("kept message"));
+        assertEquals(3, sentEvents.size());
+        String editedBody = sentEvents.get(1).path("m.new_content").path("body").asText();
+        assertFalse(editedBody.contains("Gathering"));
+        assertTrue(editedBody.startsWith(
+                "\uD83D\uDCE8 Gathered 1 messages after [" + expectedTs1
+                        + "](https://matrix.to/#/!export:example.org/$spam1)"),
+                editedBody);
+    }
+
+    private static List<JsonNode> runQueryWithMockMatrix(String messagesChunkJson, boolean filtered,
+            List<String> capturedLogs) throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        List<JsonNode> sentEvents = new ArrayList<>();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/_matrix/client/v3/sync", exchange -> {
+            byte[] respBytes = "{\"next_batch\":\"tok1\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, respBytes.length);
+            exchange.getResponseBody().write(respBytes);
+            exchange.close();
+        });
+        server.createContext("/_matrix/client/v3/rooms/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            byte[] respBytes;
+            if ("GET".equals(exchange.getRequestMethod()) && path.endsWith("/messages")) {
+                respBytes = messagesChunkJson.getBytes(StandardCharsets.UTF_8);
+            } else {
+                JsonNode payload = mapper.readTree(exchange.getRequestBody());
+                int idx;
+                synchronized (sentEvents) {
+                    sentEvents.add(payload);
+                    idx = sentEvents.size();
+                }
+                respBytes = ("{\"event_id\":\"$bot" + idx + "\"}").getBytes(StandardCharsets.UTF_8);
+            }
+            exchange.sendResponseHeaders(200, respBytes.length);
+            exchange.getResponseBody().write(respBytes);
+            exchange.close();
+        });
+        server.start();
+
+        MatrixMessageQueue.resetInstance();
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            AIService service = new AIService(
+                    HttpClient.newHttpClient(), mapper, baseUrl, "token",
+                    null, null, null, null, null, null,
+                    null, null, null, null, null) {
+                @Override
+                protected void performAIQuery(String responseRoomId, String exportRoomId,
+                        RoomHistoryManager.ChatLogsResult history, String question, String promptPrefix,
+                        java.util.concurrent.atomic.AtomicBoolean abortFlag, Backend preferredBackend,
+                        String forcedModel, int timeoutSeconds, String statusEventId, String footer,
+                        boolean skipUserFilterRetry, boolean calibrationRetryDone,
+                        String gatherFromToken, ZoneId gatherZoneId) {
+                    capturedLogs.addAll(history.logs);
+                    String answer = appendMessageLink("Summary text.", exportRoomId, history.firstEventId,
+                            "Cerebras", "test-model");
+                    new MatrixClient(client, mapper, homeserver, accessToken)
+                            .sendMarkdownWithEventId(responseRoomId, answer, threadExtraContent.get());
+                }
+            };
+
+            if (filtered) {
+                service.queryAIFiltered("!resp:example.org", "!export:example.org", 1, null, null, null, null,
+                        false, ZoneId.of("UTC"), 10, AIService.Prompts.SUMMARY_PREFIX, null, AIService.Backend.AUTO);
+            } else {
+                service.queryAI("!resp:example.org", "!export:example.org", 1, null, null, null, null, false,
+                        ZoneId.of("UTC"), 10, AIService.Prompts.SUMMARY_PREFIX, null, AIService.Backend.AUTO);
+            }
+            return sentEvents;
+        } finally {
+            AIService.threadExtraContent.remove();
+            MatrixMessageQueue.resetInstance();
+            server.stop(0);
+        }
     }
 
     @Test
