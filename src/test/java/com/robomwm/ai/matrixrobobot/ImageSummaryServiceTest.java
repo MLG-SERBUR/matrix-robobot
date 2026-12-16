@@ -2,6 +2,7 @@ package com.robomwm.ai.matrixrobobot;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -153,6 +154,28 @@ class ImageSummaryServiceTest {
         try {
             assertEquals("A dog runs in a park.", second.summaryFor("mxc://example.org/abc"));
             assertEquals(1, second.storedCount());
+        } finally {
+            second.shutdown();
+        }
+    }
+
+    @Test
+    void eventIndexRoundTripsAcrossInstances() throws Exception {
+        Path store = Files.createTempDirectory("image-index-").resolve("image-summaries.json");
+        List<ImageSummaryService.Target> targets = List.of();
+        ImageSummaryService first = new ImageSummaryService(HttpClient.newHttpClient(), new ObjectMapper(),
+                targets, store);
+        try {
+            first.recordEventImage("!room:x", "$img", "mxc://example.org/img.png");
+        } finally {
+            first.shutdown();
+        }
+
+        ImageSummaryService second = new ImageSummaryService(HttpClient.newHttpClient(), new ObjectMapper(),
+                targets, store);
+        try {
+            assertEquals("mxc://example.org/img.png", second.mxcUrlForEvent("!room:x", "$img"));
+            assertNull(second.mxcUrlForEvent("!room:other", "$img"));
         } finally {
             second.shutdown();
         }

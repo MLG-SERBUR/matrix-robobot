@@ -219,6 +219,46 @@ class MatrixRobobotCaptionGateTest {
         }
     }
 
+    @Test
+    void redactionResolvesImageUrlFromEventIndexWhenTargetIsStripped() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        HttpClient http = HttpClient.newHttpClient();
+        String baseUrl = "http://127.0.0.1:1";
+        Path dir = Files.createTempDirectory("robobot-redaction-index-");
+        Path images = dir.resolve("images");
+        Files.createDirectories(images.resolve("_room_x"));
+        Files.write(images.resolve("_room_x/_uncaptioned.png"), new byte[] { (byte) 0x89, 'P', 'N', 'G' });
+        Files.write(images.resolve("_room_x/_guessed.png"), new byte[] { (byte) 0x89, 'P', 'N', 'G' });
+        ImageSummaryService summaries = new ImageSummaryService(http, mapper, List.of(),
+                dir.resolve("image-summaries.json"));
+        try {
+            summaries.putSummary("mxc://example.org/guessed.png", "A guess.", "test:m");
+            summaries.recordEventImage("!room:x", "$uncaptioned", "mxc://example.org/uncaptioned.png");
+            summaries.recordEventImage("!room:x", "$guessed", "mxc://example.org/guessed.png");
+            RoomHistoryManager historyManager = new RoomHistoryManager(http, mapper, baseUrl, "token",
+                    dir.resolve("matrix-export-room.jsonl"));
+            historyManager.setSyncedExportRoomId("!room:x");
+            historyManager.recordSyncedExportEvents("!room:x", mapper.readTree("["
+                    + "{\"type\":\"m.room.message\",\"event_id\":\"$uncaptioned\",\"sender\":\"@author:x\",\"content\":{}},"
+                    + "{\"type\":\"m.room.message\",\"event_id\":\"$guessed\",\"sender\":\"@author:x\",\"content\":{}}"
+                    + "]"));
+            MatrixImageCache cache = new MatrixImageCache(http, baseUrl, "token", images);
+            cache.setSummaryService(summaries);
+
+            MatrixRobobot.handleImageRedaction(historyManager, cache, "!room:x",
+                    mapper.readTree("{\"type\":\"m.room.redaction\",\"sender\":\"@mod:x\","
+                            + "\"redacts\":\"$uncaptioned\"}"));
+            assertFalse(Files.exists(images.resolve("_room_x/_uncaptioned.png")));
+
+            MatrixRobobot.handleImageRedaction(historyManager, cache, "!room:x",
+                    mapper.readTree("{\"type\":\"m.room.redaction\",\"sender\":\"@mod:x\","
+                            + "\"redacts\":\"$guessed\"}"));
+            assertTrue(Files.exists(images.resolve("_room_x/_guessed.png")));
+        } finally {
+            summaries.shutdown();
+        }
+    }
+
     private static String eventLine(ObjectMapper mapper, String eventId, long ts, String mxcUrl) throws Exception {
         return mapper.writeValueAsString(java.util.Map.of(
                 "type", "m.room.message",

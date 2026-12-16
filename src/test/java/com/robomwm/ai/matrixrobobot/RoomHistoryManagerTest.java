@@ -8,9 +8,12 @@ import com.sun.net.httpserver.HttpServer;
 
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 
 import org.junit.jupiter.api.Test;
@@ -84,6 +87,41 @@ class RoomHistoryManagerTest {
         assertEquals("original caption",
                 historyManager.formatImagePlaceholder("!room:example.org", "$event",
                         "mxc://example.org/media", "original caption"));
+    }
+
+    @Test
+    void gatherRecoversRedactedImageFromEventIndex() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        Path dir = Files.createTempDirectory("history-redacted-");
+        RoomHistoryManager historyManager = new RoomHistoryManager(HttpClient.newHttpClient(), mapper,
+                "http://127.0.0.1:1", "test-token", dir.resolve("matrix-export-room.jsonl"));
+        historyManager.setSyncedExportRoomId("!room:x");
+        historyManager.recordSyncedExportEvents("!room:x", mapper.readTree("["
+                + "{\"type\":\"m.room.message\",\"event_id\":\"$read\",\"sender\":\"@u:x\","
+                + "\"content\":{\"msgtype\":\"m.text\",\"body\":\"anchor\"}},"
+                + "{\"type\":\"m.room.message\",\"event_id\":\"$img\",\"sender\":\"@u:x\",\"content\":{}}"
+                + "]"));
+        ImageSummaryService summaries = new ImageSummaryService(HttpClient.newHttpClient(), mapper,
+                List.of(), dir.resolve("image-summaries.json"));
+        try {
+            summaries.putSummary("mxc://example.org/img.png", "A guess.", "test:m");
+            summaries.recordEventImage("!room:x", "$img", "mxc://example.org/img.png");
+            MatrixImageCache cache = new MatrixImageCache(HttpClient.newHttpClient(), "http://127.0.0.1:1",
+                    "test-token", dir.resolve("images"));
+            cache.setSummaryService(summaries);
+            historyManager.setImageCache(cache);
+
+            RoomHistoryManager.ChatLogsResult result = historyManager.fetchUnreadMessages(
+                    "!room:x", "$read", ZoneId.of("UTC"), true, false, null, null);
+
+            assertTrue(result.logs.stream().anyMatch(line -> line.contains("[image removed]")));
+            assertEquals(List.of("mxc://example.org/img.png"), result.imageUrls);
+            List<String> annotated = AIService.withImageSummaryHints(result.logs, result.eventIds,
+                    Map.of("$img", "A guess."));
+            assertTrue(annotated.stream().anyMatch(line -> line.contains("[ai-image-guess: \"A guess.\"]")));
+        } finally {
+            summaries.shutdown();
+        }
     }
 
     @Test

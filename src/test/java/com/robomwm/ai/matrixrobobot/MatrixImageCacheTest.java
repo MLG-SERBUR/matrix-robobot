@@ -82,6 +82,34 @@ class MatrixImageCacheTest {
     }
 
     @Test
+    void prefetchRecordsEventImageMapping() throws Exception {
+        byte[] png = new byte[] { (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3 };
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/_matrix/client/v1/media/", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+            exchange.sendResponseHeaders(200, png.length);
+            exchange.getResponseBody().write(png);
+            exchange.close();
+        });
+        server.start();
+        Path dir = Files.createTempDirectory("image-event-index-");
+        ImageSummaryService summaries = new ImageSummaryService(HttpClient.newHttpClient(), new ObjectMapper(),
+                List.of(), dir.resolve("image-summaries.json"));
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            MatrixImageCache cache = new MatrixImageCache(HttpClient.newHttpClient(), baseUrl, "token",
+                    dir.resolve("images"));
+            cache.setSummaryService(summaries);
+            cache.prefetch("!room:x", "$img", "@user:x", System.currentTimeMillis(),
+                    "mxc://example.org/img.png", false);
+            assertEquals("mxc://example.org/img.png", cache.imageUrlForEvent("!room:x", "$img"));
+        } finally {
+            summaries.shutdown();
+            server.stop(0);
+        }
+    }
+
+    @Test
     void prefetchCanSummarizeWithoutPostingAndReplyForEligibleImages() throws Exception {
         byte[] png = new byte[] { (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3 };
         AtomicInteger summaryHits = new AtomicInteger();

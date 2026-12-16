@@ -106,7 +106,9 @@ public final class ImageSummaryService {
     private final ObjectMapper mapper;
     private final List<Target> targets;
     private final Path storeFile;
+    private final Path eventIndexFile;
     private final Map<String, String> summaries = new ConcurrentHashMap<>();
+    private final Map<String, String> eventImages = new ConcurrentHashMap<>();
     private final Map<String, String> labels = new ConcurrentHashMap<>();
     private final Map<String, Long> timestamps = new ConcurrentHashMap<>();
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
@@ -128,7 +130,9 @@ public final class ImageSummaryService {
         this.mapper = mapper;
         this.targets = targets == null ? List.of() : List.copyOf(targets);
         this.storeFile = storeFile;
+        this.eventIndexFile = storeFile == null ? null : storeFile.resolveSibling("image-event-index.json");
         loadStore();
+        loadEventIndex();
     }
 
     void shutdown() {
@@ -145,6 +149,26 @@ public final class ImageSummaryService {
 
     int storedCount() {
         return summaries.size();
+    }
+
+    public void recordEventImage(String roomId, String eventId, String mxcUrl) {
+        if (roomId == null || roomId.isBlank() || eventId == null || eventId.isBlank()
+                || mxcUrl == null || !mxcUrl.startsWith("mxc://")) return;
+        if (eventImages.putIfAbsent(eventKey(roomId, eventId), mxcUrl) == null) saveEventIndex();
+    }
+
+    public String mxcUrlForEvent(String roomId, String eventId) {
+        if (roomId == null || eventId == null) return null;
+        return eventImages.get(eventKey(roomId, eventId));
+    }
+
+    public String guessForEvent(String roomId, String eventId) {
+        String mxcUrl = mxcUrlForEvent(roomId, eventId);
+        return mxcUrl == null ? null : summaryFor(mxcUrl);
+    }
+
+    private static String eventKey(String roomId, String eventId) {
+        return roomId + "\0" + eventId;
     }
 
     /** Queues an image summary. Returns false when skipped or already queued. */
@@ -412,6 +436,38 @@ public final class ImageSummaryService {
     }
 
     // --- Persistent store: data/image-summaries.json, outside the pruned image cache ---
+
+    private void loadEventIndex() {
+        if (eventIndexFile == null || !Files.isRegularFile(eventIndexFile)) return;
+        try {
+            JsonNode root = mapper.readTree(eventIndexFile.toFile());
+            if (!root.isObject()) return;
+            root.fields().forEachRemaining(entry -> {
+                if (entry.getValue().isTextual()) eventImages.put(entry.getKey(), entry.getValue().asText());
+            });
+            System.out.println("ImageGuess: loaded " + eventImages.size() + " image event URLs from " + eventIndexFile);
+        } catch (IOException e) {
+            System.err.println("ImageGuess: could not load " + eventIndexFile + ", starting fresh: " + e.getMessage());
+        }
+    }
+
+    private synchronized void saveEventIndex() {
+        if (eventIndexFile == null) return;
+        try {
+            if (eventIndexFile.getParent() != null) Files.createDirectories(eventIndexFile.getParent());
+            ObjectNode root = mapper.createObjectNode();
+            eventImages.forEach(root::put);
+            Path tmp = eventIndexFile.resolveSibling(eventIndexFile.getFileName() + ".tmp");
+            mapper.writerWithDefaultPrettyPrinter().writeValue(tmp.toFile(), root);
+            try {
+                Files.move(tmp, eventIndexFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, eventIndexFile, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            System.err.println("ImageGuess: could not save " + eventIndexFile + ": " + e.getMessage());
+        }
+    }
 
     private void loadStore() {
         if (storeFile == null || !Files.isRegularFile(storeFile)) return;

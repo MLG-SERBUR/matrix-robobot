@@ -73,6 +73,21 @@ public final class MatrixImageCache {
         return service == null ? null : service.summaryFor(imageUrl);
     }
 
+    public void recordEventImage(String roomId, String eventId, String imageUrl) {
+        ImageSummaryService service = summaryService;
+        if (service != null) service.recordEventImage(roomId, eventId, imageUrl);
+    }
+
+    public String imageUrlForEvent(String roomId, String eventId) {
+        ImageSummaryService service = summaryService;
+        return service == null ? null : service.mxcUrlForEvent(roomId, eventId);
+    }
+
+    public String guessForEvent(String roomId, String eventId) {
+        ImageSummaryService service = summaryService;
+        return service == null ? null : service.guessForEvent(roomId, eventId);
+    }
+
     private void enqueueSummary(String roomId, String eventId, String imageUrl, Path cachedFile,
             boolean allowCaptionReply) {
         ImageSummaryService service = summaryService;
@@ -154,6 +169,7 @@ public final class MatrixImageCache {
             boolean allowCaptionReply) {
         if (roomId == null || eventId == null || imageUrl == null || !imageUrl.startsWith("mxc://")) return;
         if (redactedEvents.contains(eventKey(roomId, eventId))) return;
+        recordEventImage(roomId, eventId, imageUrl);
         boolean allowSummary = burstGate.allow(roomId, eventId, sender, timestamp);
         if (!allowSummary) {
             System.out.println("ImageGuess: caching image " + eventId + " in " + roomId + " from " + sender

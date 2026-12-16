@@ -600,11 +600,12 @@ public class MatrixRobobot {
         JsonNode target = historyManager.getRoomEvent(roomId, targetEventId);
         if (target == null) return;
         if (!"m.room.message".equals(target.path("type").asText(null))) return;
-        if (!"m.image".equals(target.path("content").path("msgtype").asText(null))) return;
         String author = target.path("sender").asText(null);
         if (author == null || author.isBlank() || redactor.equals(author)) return;
 
-        String imageUrl = target.path("content").path("url").asText(null);
+        String imageUrl = "m.image".equals(target.path("content").path("msgtype").asText(null))
+                ? target.path("content").path("url").asText(null) : null;
+        if (imageUrl == null || imageUrl.isBlank()) imageUrl = matrixImageCache.imageUrlForEvent(roomId, targetEventId);
         if (imageUrl == null || imageUrl.isBlank()) return;
         if (matrixImageCache.deleteCachedIfUnsummarized(roomId, targetEventId, imageUrl)) {
             System.out.println("Deleted cached image " + targetEventId + " in " + roomId

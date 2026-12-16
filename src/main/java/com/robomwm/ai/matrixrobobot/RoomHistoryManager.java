@@ -254,10 +254,16 @@ public class RoomHistoryManager {
             JsonNode content = event.path("content");
             String body = content.path("body").asText(null);
             String sender = event.path("sender").asText(null);
-            if (body == null || sender == null) continue;
+            if (sender == null) continue;
             String eventId = event.path("event_id").asText("");
             String imageUrl = "m.image".equals(content.path("msgtype").asText(null))
                     ? content.path("url").asText(null) : null;
+            if (body == null) {
+                String indexedUrl = imageCache == null ? null : imageCache.imageUrlForEvent(roomId, eventId);
+                if (indexedUrl == null || indexedUrl.isBlank()) continue;
+                imageUrl = indexedUrl;
+                body = "[image removed]";
+            }
             if (collectImages && imageUrl != null && !imageUrl.isEmpty()) {
                 body = formatImagePlaceholder(roomId, eventId, imageUrl, body);
                 imageUrls.add(imageUrl);
@@ -1250,9 +1256,15 @@ public class RoomHistoryManager {
                         String sender = ev.path("sender").asText(null);
                         long originServerTs = ev.path("origin_server_ts").asLong(0);
 
-                        if (body != null && sender != null) {
+                        if (sender != null) {
                             String msgtype = ev.path("content").path("msgtype").asText(null);
                             String imageUrl = "m.image".equals(msgtype) ? ev.path("content").path("url").asText(null) : null;
+                            if (body == null) {
+                                String indexedUrl = imageCache == null ? null : imageCache.imageUrlForEvent(roomId, eventId);
+                                if (indexedUrl == null || indexedUrl.isBlank()) continue;
+                                imageUrl = indexedUrl;
+                                body = "[image removed]";
+                            }
                             if (collectImages && imageUrl != null && !imageUrl.isEmpty()) {
                                 body = formatImagePlaceholder(roomId, eventId, imageUrl, body);
                                 imageUrls.add(imageUrl);
