@@ -9,11 +9,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
@@ -42,6 +44,7 @@ public final class MatrixImageCache {
         }
     });
     private final ConcurrentHashMap<Path, CompletableFuture<Path>> pendingPrefetches = new ConcurrentHashMap<>();
+    private final Set<String> redactedEvents = ConcurrentHashMap.newKeySet();
     private final ImageBurstGate burstGate = new ImageBurstGate();
     private volatile ImageSummaryService summaryService;
     private volatile CaptionListener captionListener;
@@ -91,14 +94,50 @@ public final class MatrixImageCache {
 
     public String placeholder(String roomId, String eventId, String imageUrl) {
         try {
-            Path cached = ensureCached(roomId, eventId, imageUrl);
+            Path cached = findCachedPath(roomId, eventId, imageUrl);
+            if (cached == null) return null;
             Path rel = Path.of("").toAbsolutePath().relativize(cached.toAbsolutePath());
             return "[image file=" + rel.toString().replace('\\', '/') + "]";
         } catch (Exception e) {
             String msg = e.getMessage() == null ? e.toString() : e.getMessage();
-            System.err.println("Matrix image cache failed for " + eventId + ": " + msg);
-            return "[image unavailable id=" + sanitize(eventId) + "]";
+            System.err.println("Matrix image cache lookup failed for " + eventId + ": " + msg);
+            return null;
         }
+    }
+
+    public boolean deleteCachedIfUnsummarized(String roomId, String eventId, String imageUrl) {
+        ImageSummaryService service = summaryService;
+        if (imageUrl != null && service != null && service.summaryFor(imageUrl) != null) return false;
+        redactedEvents.add(eventKey(roomId, eventId));
+        Path dir = rootDir.resolve(sanitize(roomId));
+        String stem = sanitize(eventId) + ".";
+        LinkedHashSet<String> extensions = new LinkedHashSet<>();
+        if (imageUrl != null) extensions.add(extensionForUrl(imageUrl));
+        extensions.addAll(List.of("png", "jpg", "jpeg", "gif", "webp", "img"));
+        boolean deleted = false;
+        for (String extension : extensions) {
+            Path file = dir.resolve(stem + extension);
+            deleted |= deleteFileAndTmp(file);
+        }
+        return deleted;
+    }
+
+    private static boolean deleteFileAndTmp(Path file) {
+        boolean deleted = false;
+        try {
+            deleted |= Files.deleteIfExists(file);
+            Path name = file.getFileName();
+            if (name != null) {
+                deleted |= Files.deleteIfExists(file.resolveSibling(name + ".tmp"));
+            }
+        } catch (IOException e) {
+            System.err.println("Could not delete cached image " + file + ": " + e.getMessage());
+        }
+        return deleted;
+    }
+
+    private static String eventKey(String roomId, String eventId) {
+        return roomId + "\0" + eventId;
     }
 
     /** Starts downloading a timeline image without delaying the /sync loop. */
@@ -114,22 +153,17 @@ public final class MatrixImageCache {
     public void prefetch(String roomId, String eventId, String sender, long timestamp, String imageUrl,
             boolean allowCaptionReply) {
         if (roomId == null || eventId == null || imageUrl == null || !imageUrl.startsWith("mxc://")) return;
-        if (!burstGate.allow(roomId, eventId, sender, timestamp)) {
-            System.out.println("ImageSummary: skipping image " + eventId + " in " + roomId + " from " + sender
-                    + ", more than " + ImageBurstGate.MAX_CONSECUTIVE_IMAGES
+        if (redactedEvents.contains(eventKey(roomId, eventId))) return;
+        boolean allowSummary = burstGate.allow(roomId, eventId, sender, timestamp);
+        if (!allowSummary) {
+            System.out.println("ImageGuess: caching image " + eventId + " in " + roomId + " from " + sender
+                    + ", skipping AI image guess: more than " + ImageBurstGate.MAX_CONSECUTIVE_IMAGES
                     + " consecutive images within 5 minutes");
-            return;
         }
         try {
-            ImageSummaryService service = summaryService;
-            String summary = service == null ? null : service.summaryFor(imageUrl);
-            if (summary != null) {
-                if (allowCaptionReply) deliverCaption(roomId, eventId, summary);
-                return;
-            }
             Path cached = findCachedPath(roomId, eventId, imageUrl);
             if (cached != null) {
-                enqueueSummary(roomId, eventId, imageUrl, cached, allowCaptionReply);
+                afterImageCached(roomId, eventId, imageUrl, cached, allowSummary, allowCaptionReply);
                 return;
             }
             Path key = expectedPath(roomId, eventId, imageUrl);
@@ -139,8 +173,13 @@ public final class MatrixImageCache {
                 prefetchExecutor.execute(() -> {
                     try {
                         Path downloaded = downloadAndCache(roomId, eventId, imageUrl);
+                        if (redactedEvents.contains(eventKey(roomId, eventId))) {
+                            Files.deleteIfExists(downloaded);
+                            pending.complete(downloaded);
+                            return;
+                        }
                         pending.complete(downloaded);
-                        enqueueSummary(roomId, eventId, imageUrl, downloaded, allowCaptionReply);
+                        afterImageCached(roomId, eventId, imageUrl, downloaded, allowSummary, allowCaptionReply);
                     } catch (Exception e) {
                         pending.completeExceptionally(e);
                     } finally {
@@ -162,26 +201,23 @@ public final class MatrixImageCache {
         }
     }
 
+    private void afterImageCached(String roomId, String eventId, String imageUrl, Path cachedFile,
+            boolean allowSummary, boolean allowCaptionReply) {
+        if (!allowSummary) return;
+        if (redactedEvents.contains(eventKey(roomId, eventId))) return;
+        ImageSummaryService service = summaryService;
+        if (service == null) return;
+        String existing = service.summaryFor(imageUrl);
+        if (existing != null) {
+            if (allowCaptionReply) deliverCaption(roomId, eventId, existing);
+            return;
+        }
+        enqueueSummary(roomId, eventId, imageUrl, cachedFile, allowCaptionReply);
+    }
+
     private void deliverCaption(String roomId, String eventId, String caption) {
         CaptionListener listener = captionListener;
         if (listener != null) listener.onCaption(roomId, eventId, caption);
-    }
-
-    Path ensureCached(String roomId, String eventId, String imageUrl) throws IOException, InterruptedException {
-        Path cached = findCachedPath(roomId, eventId, imageUrl);
-        if (cached != null) return cached;
-        Path expected = expectedPath(roomId, eventId, imageUrl);
-        CompletableFuture<Path> pending = pendingPrefetches.get(expected);
-        if (pending != null) {
-            try {
-                return pending.get();
-            } catch (ExecutionException e) {
-                // Retry below so a failed background prefetch does not break a requested image.
-            }
-        }
-        Path downloaded = downloadAndCache(roomId, eventId, imageUrl);
-        enqueueSummary(roomId, eventId, imageUrl, downloaded, false);
-        return downloaded;
     }
 
     private Path downloadAndCache(String roomId, String eventId, String imageUrl) throws IOException, InterruptedException {

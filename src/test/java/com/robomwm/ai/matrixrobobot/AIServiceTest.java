@@ -252,7 +252,7 @@ class AIServiceTest {
                 Map.of("$e1", "Map of India showing air quality by city."));
 
         assertEquals(logs.get(0), annotated.get(0));
-        assertEquals(logs.get(1) + " [ai-summary: \"Map of India showing air quality by city.\"]", annotated.get(1));
+        assertEquals(logs.get(1) + " [ai-image-guess: \"Map of India showing air quality by city.\"]", annotated.get(1));
         assertEquals(logs.get(2), annotated.get(2));
         assertEquals(logs, AIService.withImageSummaryHints(logs, eventIds, Map.of()));
         assertEquals(logs, AIService.withImageSummaryHints(logs, null, Map.of("$e1", "x")));

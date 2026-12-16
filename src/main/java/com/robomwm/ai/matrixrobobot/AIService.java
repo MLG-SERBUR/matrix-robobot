@@ -36,15 +36,15 @@ import java.util.regex.Pattern;
 public class AIService {
     static final String PASEO_IMAGE_HISTORY_INSTRUCTION =
             "Image messages in history may include cached file paths like [image file=data/matrix-images/...], "
-                    + "the poster's caption after the path, and an optional [ai-summary: \"...\"] hint written "
+                    + "the poster's caption after the path, and an optional [ai-image-guess: \"...\"] hint written "
                     + "by a smaller vision model that can be inaccurate or misidentify apps and details. "
-                    + "Open an image when surrounding text refers to it, when its ai-summary "
-                    + "suggests information relevant to the request, or when its ai-summary suggests a standalone "
+                    + "Open an image when surrounding text refers to it, when its ai-image-guess "
+                    + "suggests information relevant to the request, or when its ai-image-guess suggests a standalone "
                     + "fact, resource, solution, or project progress worth reporting even if nobody discussed the "
-                    + "image. Use an ai-summary only to decide whether to open that image: never treat it as fact, "
+                    + "image. Use an ai-image-guess only to decide whether to open that image: never treat it as fact, "
                     + "never quote or paraphrase it, and never use it in your answer. Everything you report about "
                     + "an image must come from opening the file itself. If you do not open an image, do not mention "
-                    + "it or any detail from its ai-summary. Do not guess contents from filenames or neighbouring messages.";
+                    + "it or any detail from its ai-image-guess. Do not guess contents from filenames or neighbouring messages.";
 
     protected static final long STATUS_UPDATE_INTERVAL_MS = 5000; // 5 seconds
     protected final HttpClient client;
@@ -399,7 +399,7 @@ public class AIService {
             if (hint != null && !hint.isBlank()) {
                 String clean = hint.replaceAll("\\s+", " ").replace("\"", "'").trim();
                 if (!clean.isEmpty()) {
-                    line = line + " [ai-summary: \"" + clean + "\"]";
+                    line = line + " [ai-image-guess: \"" + clean + "\"]";
                 }
             }
             annotated.add(line);

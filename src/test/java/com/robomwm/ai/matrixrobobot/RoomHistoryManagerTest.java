@@ -70,6 +70,23 @@ class RoomHistoryManagerTest {
     }
 
     @Test
+    void imagePlaceholderFallsBackToOriginalCaptionWhenUncached() throws Exception {
+        RoomHistoryManager historyManager = new RoomHistoryManager(
+                HttpClient.newHttpClient(),
+                new ObjectMapper(),
+                "http://127.0.0.1:1",
+                "test-token");
+        java.nio.file.Path root = java.nio.file.Files.createTempDirectory("history-image-miss-");
+        MatrixImageCache cache = new MatrixImageCache(
+                HttpClient.newHttpClient(), "http://127.0.0.1:1", "test-token", root);
+        historyManager.setImageCache(cache);
+
+        assertEquals("original caption",
+                historyManager.formatImagePlaceholder("!room:example.org", "$event",
+                        "mxc://example.org/media", "original caption"));
+    }
+
+    @Test
     void historySkipsNoticeMessages() throws Exception {
         long eventTimestamp = System.currentTimeMillis() - 1000L;
         String responseBody = "{\"chunk\":["

@@ -153,7 +153,7 @@ public class MatrixRobobot {
                             imageSummaryKeys.get(spec.substring(0, sep).trim().toLowerCase(java.util.Locale.ROOT)))
                     : null;
             if (target == null) {
-                System.err.println("ImageSummary: skipped invalid or keyless target \"" + spec + "\"");
+                System.err.println("ImageGuess: skipped invalid or keyless target \"" + spec + "\"");
             } else {
                 imageSummaryTargets.add(target);
             }
@@ -211,7 +211,8 @@ public class MatrixRobobot {
         if (since == null) historyManager.clearSyncedExportEvents();
         matrixImageCache.pruneOlderThan(Duration.ofDays(14));
         System.out.println(since == null
-                ? "Starting /sync loop (establishing export log from current timeline)"
+                ? "Starting /sync loop (deleted existing data/matrix-export-room.jsonl;"
+                        + " establishing export log from current timeline)"
                 : "Starting /sync loop (resuming saved sync position)");
         System.out.println("Command room: " + config.commandRoomId);
         System.out.println("Export room: " + config.exportRoomId);
@@ -246,7 +247,8 @@ public class MatrixRobobot {
                 if (syncResp.statusCode() != 200) {
                     System.out.println("/sync returned: " + syncResp.statusCode());
                     if (syncResp.statusCode() == 400 && since != null) {
-                        System.err.println("Saved Matrix sync position was rejected; restarting sync and rebuilding export log.");
+                        System.err.println("Saved Matrix sync position was rejected; deleted existing"
+                                + " data/matrix-export-room.jsonl and rebuilding export log.");
                         since = null;
                         Files.deleteIfExists(syncCheckpoint);
                         historyManager.clearSyncedExportEvents();
@@ -548,11 +550,18 @@ public class MatrixRobobot {
         if (timelineNode.path("limited").asBoolean(false)) {
             // /sync dropped older timeline events from this batch. Preserve only the
             // contiguous suffix; unread anchors outside it will use history fallback.
+            System.out.println("Export room /sync timeline limited=true; deleted existing"
+                    + " data/matrix-export-room.jsonl and keeping only the recent batch");
             historyManager.clearSyncedExportEvents();
         }
         JsonNode exportEvents = timelineNode.path("events");
         historyManager.recordSyncedExportEvents(roomId, exportEvents);
         if (!exportEvents.isArray()) return;
+        for (JsonNode event : exportEvents) {
+            if ("m.room.redaction".equals(event.path("type").asText(null))) {
+                handleImageRedaction(historyManager, matrixImageCache, roomId, event);
+            }
+        }
         String prevBatch = timelineNode.path("prev_batch").asText(null);
         for (JsonNode event : exportEvents) {
             if (!"m.room.message".equals(event.path("type").asText(null))) continue;
@@ -575,6 +584,31 @@ public class MatrixRobobot {
                     dispatcher.dispatchCommand(command, roomId, sender, prevBatch, roomId, exportRoomId);
                 }
             }
+        }
+    }
+
+    static void handleImageRedaction(RoomHistoryManager historyManager, MatrixImageCache matrixImageCache,
+            String roomId, JsonNode redactionEvent) {
+        if (historyManager == null || matrixImageCache == null || roomId == null || redactionEvent == null) return;
+        String redactor = redactionEvent.path("sender").asText(null);
+        String targetEventId = redactionEvent.path("redacts").asText(null);
+        if (targetEventId == null || targetEventId.isBlank()) {
+            targetEventId = redactionEvent.path("content").path("redacts").asText(null);
+        }
+        if (redactor == null || redactor.isBlank() || targetEventId == null || targetEventId.isBlank()) return;
+
+        JsonNode target = historyManager.getRoomEvent(roomId, targetEventId);
+        if (target == null) return;
+        if (!"m.room.message".equals(target.path("type").asText(null))) return;
+        if (!"m.image".equals(target.path("content").path("msgtype").asText(null))) return;
+        String author = target.path("sender").asText(null);
+        if (author == null || author.isBlank() || redactor.equals(author)) return;
+
+        String imageUrl = target.path("content").path("url").asText(null);
+        if (imageUrl == null || imageUrl.isBlank()) return;
+        if (matrixImageCache.deleteCachedIfUnsummarized(roomId, targetEventId, imageUrl)) {
+            System.out.println("Deleted cached image " + targetEventId + " in " + roomId
+                    + " without an AI image guess after redaction by " + redactor);
         }
     }
 

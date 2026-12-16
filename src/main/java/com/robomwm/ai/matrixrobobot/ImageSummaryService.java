@@ -196,7 +196,7 @@ public final class ImageSummaryService {
             if (!Files.isRegularFile(imageFile)) return;
             bytes = Files.readAllBytes(imageFile);
         } catch (IOException e) {
-            System.err.println("ImageSummary: could not read " + imageFile + ": " + e.getMessage());
+            System.err.println("ImageGuess: could not read " + imageFile + ": " + e.getMessage());
             return;
         }
         if (bytes.length == 0) return;
@@ -207,11 +207,11 @@ public final class ImageSummaryService {
             String text = describeWithTarget(target, mxcUrl, dataUrl);
             if (text != null && !text.isEmpty()) {
                 putSummary(mxcUrl, text, target.label());
-                System.out.println("ImageSummary: described " + mxcUrl + " via " + target.label() + ": " + text);
+                System.out.println("ImageGuess: described " + mxcUrl + " via " + target.label() + ": " + text);
                 return;
             }
         }
-        System.err.println("ImageSummary: all targets failed for " + mxcUrl);
+        System.err.println("ImageGuess: all targets failed for " + mxcUrl);
     }
 
     private String describeWithTarget(Target target, String mxcUrl, String dataUrl) {
@@ -219,7 +219,7 @@ public final class ImageSummaryService {
         try {
             jsonPayload = mapper.writeValueAsString(buildPayload(target, dataUrl));
         } catch (IOException e) {
-            System.err.println("ImageSummary: could not build payload for " + target.label() + ": " + e.getMessage());
+            System.err.println("ImageGuess: could not build payload for " + target.label() + ": " + e.getMessage());
             return null;
         }
 
@@ -250,20 +250,20 @@ public final class ImageSummaryService {
             }
 
             if (!isRetryableStatus(response.statusCode())) {
-                System.err.println("ImageSummary: " + target.label() + " dropping " + mxcUrl
+                System.err.println("ImageGuess: " + target.label() + " dropping " + mxcUrl
                         + ", HTTP " + response.statusCode()
                         + failureDetails(response.headers().map(), response.body()));
                 return null;
             }
             if (attempt >= MAX_ATTEMPTS) {
-                System.err.println("ImageSummary: " + target.label() + " giving up on " + mxcUrl
+                System.err.println("ImageGuess: " + target.label() + " giving up on " + mxcUrl
                         + " after " + attempt + " attempts, HTTP " + response.statusCode()
                         + failureDetails(response.headers().map(), response.body()));
                 return null;
             }
             String retryAfter = response.headers().firstValue("Retry-After").orElse(null);
             Duration wait = retryWait(retryAfter, response.body(), attempt);
-            System.out.println("ImageSummary: " + target.label() + " HTTP " + response.statusCode() + " for "
+            System.out.println("ImageGuess: " + target.label() + " HTTP " + response.statusCode() + " for "
                     + mxcUrl + ", retrying in " + wait.getSeconds() + "s (attempt " + (attempt + 1) + ")"
                     + failureDetails(response.headers().map(), response.body()));
             if (!sleep(wait)) return null;
@@ -309,7 +309,7 @@ public final class ImageSummaryService {
         try {
             callback.accept(text);
         } catch (RuntimeException e) {
-            System.err.println("ImageSummary: caption callback failed: " + e.getMessage());
+            System.err.println("ImageGuess: caption callback failed: " + e.getMessage());
         }
     }
 
@@ -384,7 +384,7 @@ public final class ImageSummaryService {
         String text = raw.strip();
         java.util.regex.Matcher think = THINK_PATTERN.matcher(text);
         if (think.find()) {
-            System.out.println("ImageSummary: stripped thinking from summary: " + truncate(text, 200));
+            System.out.println("ImageGuess: stripped thinking from image guess: " + truncate(text, 200));
             text = think.replaceAll(" ").replaceAll("\\s+", " ").trim();
         }
         String[] words = text.split("\\s+");
@@ -429,9 +429,9 @@ public final class ImageSummaryService {
                     timestamps.put(entry.getKey(), ts > 0 ? ts : System.currentTimeMillis());
                 }
             });
-            System.out.println("ImageSummary: loaded " + summaries.size() + " summaries from " + storeFile);
+            System.out.println("ImageGuess: loaded " + summaries.size() + " image guesses from " + storeFile);
         } catch (IOException e) {
-            System.err.println("ImageSummary: could not load " + storeFile + ", starting fresh: " + e.getMessage());
+            System.err.println("ImageGuess: could not load " + storeFile + ", starting fresh: " + e.getMessage());
         }
     }
 
@@ -456,7 +456,7 @@ public final class ImageSummaryService {
                 Files.move(tmp, storeFile, StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (IOException e) {
-            System.err.println("ImageSummary: could not save " + storeFile + ": " + e.getMessage());
+            System.err.println("ImageGuess: could not save " + storeFile + ": " + e.getMessage());
         }
     }
 

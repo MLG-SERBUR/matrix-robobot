@@ -1,6 +1,7 @@
 package com.robomwm.ai.matrixrobobot;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -151,6 +152,70 @@ class MatrixRobobotCaptionGateTest {
             MatrixMessageQueue.resetInstance();
             summaries.shutdown();
             server.stop(0);
+        }
+    }
+
+    @Test
+    void redactionDeletesOnlyUnsummarizedImagesFromOtherUsers() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        HttpClient http = HttpClient.newHttpClient();
+        String baseUrl = "http://127.0.0.1:1";
+        Path dir = Files.createTempDirectory("robobot-redaction-");
+        Path images = dir.resolve("images");
+        Files.createDirectories(images.resolve("_room_x"));
+        for (String name : List.of("_img1.png", "_img2.png", "_img3.png", "_text1.png")) {
+            Files.write(images.resolve("_room_x").resolve(name), new byte[] { (byte) 0x89, 'P', 'N', 'G' });
+        }
+        Path store = dir.resolve("image-summaries.json");
+        Files.writeString(store, "{\"mxc://example.org/img2.png\":"
+                + "{\"text\":\"summary\",\"model\":\"test\",\"ts\":1}}");
+        ImageSummaryService summaries = new ImageSummaryService(http, mapper, List.of(), store);
+        try {
+            RoomHistoryManager historyManager = new RoomHistoryManager(http, mapper, baseUrl, "token",
+                    dir.resolve("matrix-export-room.jsonl"));
+            historyManager.setSyncedExportRoomId("!room:x");
+            historyManager.recordSyncedExportEvents("!room:x", mapper.readTree("["
+                    + "{\"type\":\"m.room.message\",\"event_id\":\"$img1\",\"sender\":\"@author:x\","
+                    + "\"content\":{\"msgtype\":\"m.image\",\"body\":\"a.png\","
+                    + "\"url\":\"mxc://example.org/img1.png\"}},"
+                    + "{\"type\":\"m.room.message\",\"event_id\":\"$img2\",\"sender\":\"@author:x\","
+                    + "\"content\":{\"msgtype\":\"m.image\",\"body\":\"b.png\","
+                    + "\"url\":\"mxc://example.org/img2.png\"}},"
+                    + "{\"type\":\"m.room.message\",\"event_id\":\"$img3\",\"sender\":\"@author:x\","
+                    + "\"content\":{\"msgtype\":\"m.image\",\"body\":\"c.png\","
+                    + "\"url\":\"mxc://example.org/img3.png\"}},"
+                    + "{\"type\":\"m.room.message\",\"event_id\":\"$text1\",\"sender\":\"@author:x\","
+                    + "\"content\":{\"msgtype\":\"m.text\",\"body\":\"hello\"}}"
+                    + "]"));
+            MatrixImageCache cache = new MatrixImageCache(http, baseUrl, "token", images);
+            cache.setSummaryService(summaries);
+
+            MatrixRobobot.handleImageRedaction(historyManager, cache, "!room:x",
+                    mapper.readTree("{\"type\":\"m.room.redaction\",\"sender\":\"@author:x\","
+                            + "\"redacts\":\"$img1\"}"));
+            assertTrue(Files.exists(images.resolve("_room_x/_img1.png")));
+
+            MatrixRobobot.handleImageRedaction(historyManager, cache, "!room:x",
+                    mapper.readTree("{\"type\":\"m.room.redaction\",\"sender\":\"@mod:x\","
+                            + "\"redacts\":\"$img1\"}"));
+            assertFalse(Files.exists(images.resolve("_room_x/_img1.png")));
+
+            MatrixRobobot.handleImageRedaction(historyManager, cache, "!room:x",
+                    mapper.readTree("{\"type\":\"m.room.redaction\",\"sender\":\"@mod:x\","
+                            + "\"content\":{\"redacts\":\"$img2\"}}"));
+            assertTrue(Files.exists(images.resolve("_room_x/_img2.png")));
+
+            MatrixRobobot.handleImageRedaction(historyManager, cache, "!room:x",
+                    mapper.readTree("{\"type\":\"m.room.redaction\",\"sender\":\"@mod:x\","
+                            + "\"content\":{\"redacts\":\"$img3\"}}"));
+            assertFalse(Files.exists(images.resolve("_room_x/_img3.png")));
+
+            MatrixRobobot.handleImageRedaction(historyManager, cache, "!room:x",
+                    mapper.readTree("{\"type\":\"m.room.redaction\",\"sender\":\"@mod:x\","
+                            + "\"redacts\":\"$text1\"}"));
+            assertTrue(Files.exists(images.resolve("_room_x/_text1.png")));
+        } finally {
+            summaries.shutdown();
         }
     }
 

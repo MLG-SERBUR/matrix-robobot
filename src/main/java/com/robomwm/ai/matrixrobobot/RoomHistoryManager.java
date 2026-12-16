@@ -192,9 +192,38 @@ public class RoomHistoryManager {
                 if (eventId != null && !eventId.isEmpty()) syncedExportEvents.put(eventId, event);
             }
         } catch (Exception e) {
-            System.err.println("Failed to load synced export log: " + e.getMessage());
+            System.err.println("Failed to load synced export log " + syncedExportLogPath
+                    + "; deleting existing file: " + e.getMessage());
             clearSyncedExportEvents();
         }
+    }
+
+    public synchronized JsonNode getSyncedExportEvent(String eventId) {
+        JsonNode event = syncedExportEvents.get(eventId);
+        return event == null ? null : event.deepCopy();
+    }
+
+    public JsonNode getRoomEvent(String roomId, String eventId) {
+        if (roomId != null && roomId.equals(syncedExportRoomId)) {
+            JsonNode local = getSyncedExportEvent(eventId);
+            if (local != null) return local;
+        }
+        try {
+            String url = homeserverUrl + "/_matrix/client/v3/rooms/"
+                    + URLEncoder.encode(roomId, StandardCharsets.UTF_8)
+                    + "/event/" + URLEncoder.encode(eventId, StandardCharsets.UTF_8);
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Authorization", "Bearer " + accessToken)
+                    .timeout(Duration.ofSeconds(10))
+                    .GET()
+                    .build();
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 200) return mapper.readTree(response.body());
+        } catch (Exception e) {
+            System.err.println("Error fetching event " + eventId + ": " + e.getMessage());
+        }
+        return null;
     }
 
     private ChatLogsResult fetchUnreadMessagesFromSyncedLog(String roomId, String lastReadEventId, ZoneId zoneId,
@@ -259,10 +288,12 @@ public class RoomHistoryManager {
     String formatImagePlaceholder(String roomId, String eventId, String imageUrl, String caption) {
         if (imageCache != null) {
             String placeholder = imageCache.placeholder(roomId, eventId, imageUrl);
-            if (caption != null && !caption.isBlank() && !caption.equals(placeholder)) {
-                return placeholder + " " + caption;
+            if (placeholder != null) {
+                if (caption != null && !caption.isBlank() && !caption.equals(placeholder)) {
+                    return placeholder + " " + caption;
+                }
+                return placeholder;
             }
-            return placeholder;
         }
         return caption == null ? "" : caption;
     }
