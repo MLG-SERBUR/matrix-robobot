@@ -114,6 +114,8 @@ public final class ImageSummaryService {
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
     private final Map<String, List<Consumer<String>>> pendingCaptions = new LinkedHashMap<>();
     private final Object pendingCaptionsLock = new Object();
+    private final Object summaryLock = new Object();
+    private final Set<String> deletedMxc = ConcurrentHashMap.newKeySet();
     private final ExecutorService executor = Executors.newSingleThreadExecutor(new ThreadFactory() {
         private final AtomicInteger nextId = new AtomicInteger();
 
@@ -178,15 +180,15 @@ public final class ImageSummaryService {
 
     public boolean enqueue(String mxcUrl, Path imageFile, Consumer<String> onCaption) {
         if (mxcUrl == null || mxcUrl.isBlank()) return false;
-        String existing = summaries.get(mxcUrl);
-        if (existing != null) {
-            notifyCaption(onCaption, existing);
-            return false;
-        }
-        if (imageFile == null || targets.isEmpty()) return false;
-        synchronized (pendingCaptionsLock) {
-            existing = summaries.get(mxcUrl);
-            if (existing == null) {
+        synchronized (summaryLock) {
+            if (deletedMxc.contains(mxcUrl)) return false;
+            String existing = summaries.get(mxcUrl);
+            if (existing != null) {
+                notifyCaption(onCaption, existing);
+                return false;
+            }
+            if (imageFile == null || targets.isEmpty()) return false;
+            synchronized (pendingCaptionsLock) {
                 if (onCaption != null) {
                     pendingCaptions.computeIfAbsent(mxcUrl, ignored -> new ArrayList<>()).add(onCaption);
                 }
@@ -210,8 +212,6 @@ public final class ImageSummaryService {
                 }
             }
         }
-        notifyCaption(onCaption, existing);
-        return false;
     }
 
     private void describeAndStore(String mxcUrl, Path imageFile) {
@@ -317,15 +317,34 @@ public final class ImageSummaryService {
     }
 
     void putSummary(String mxcUrl, String text, String label) {
-        summaries.put(mxcUrl, text);
-        if (label != null) labels.put(mxcUrl, label);
-        timestamps.putIfAbsent(mxcUrl, System.currentTimeMillis());
-        saveStore();
-        List<Consumer<String>> callbacks;
-        synchronized (pendingCaptionsLock) {
-            callbacks = pendingCaptions.remove(mxcUrl);
+        if (mxcUrl == null) return;
+        synchronized (summaryLock) {
+            if (deletedMxc.contains(mxcUrl)) return;
+            summaries.put(mxcUrl, text);
+            if (label != null) labels.put(mxcUrl, label);
+            timestamps.putIfAbsent(mxcUrl, System.currentTimeMillis());
+            saveStore();
+            List<Consumer<String>> callbacks;
+            synchronized (pendingCaptionsLock) {
+                callbacks = pendingCaptions.remove(mxcUrl);
+            }
+            if (callbacks != null) callbacks.forEach(callback -> notifyCaption(callback, text));
         }
-        if (callbacks != null) callbacks.forEach(callback -> notifyCaption(callback, text));
+    }
+
+    public boolean deleteSummary(String mxcUrl) {
+        if (mxcUrl == null || mxcUrl.isBlank()) return false;
+        synchronized (summaryLock) {
+            deletedMxc.add(mxcUrl);
+            boolean removed = summaries.remove(mxcUrl) != null;
+            removed |= labels.remove(mxcUrl) != null;
+            removed |= timestamps.remove(mxcUrl) != null;
+            synchronized (pendingCaptionsLock) {
+                removed |= pendingCaptions.remove(mxcUrl) != null;
+            }
+            if (removed) saveStore();
+            return removed;
+        }
     }
 
     private static void notifyCaption(Consumer<String> callback, String text) {

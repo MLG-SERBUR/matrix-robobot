@@ -2,6 +2,7 @@ package com.robomwm.ai.matrixrobobot;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -203,7 +204,8 @@ class MatrixRobobotCaptionGateTest {
             MatrixRobobot.handleImageRedaction(historyManager, cache, "!room:x",
                     mapper.readTree("{\"type\":\"m.room.redaction\",\"sender\":\"@mod:x\","
                             + "\"content\":{\"redacts\":\"$img2\"}}"));
-            assertTrue(Files.exists(images.resolve("_room_x/_img2.png")));
+            assertFalse(Files.exists(images.resolve("_room_x/_img2.png")));
+            assertNull(summaries.summaryFor("mxc://example.org/img2.png"));
 
             MatrixRobobot.handleImageRedaction(historyManager, cache, "!room:x",
                     mapper.readTree("{\"type\":\"m.room.redaction\",\"sender\":\"@mod:x\","
@@ -253,7 +255,8 @@ class MatrixRobobotCaptionGateTest {
             MatrixRobobot.handleImageRedaction(historyManager, cache, "!room:x",
                     mapper.readTree("{\"type\":\"m.room.redaction\",\"sender\":\"@mod:x\","
                             + "\"redacts\":\"$guessed\"}"));
-            assertTrue(Files.exists(images.resolve("_room_x/_guessed.png")));
+            assertFalse(Files.exists(images.resolve("_room_x/_guessed.png")));
+            assertNull(summaries.summaryFor("mxc://example.org/guessed.png"));
         } finally {
             summaries.shutdown();
         }

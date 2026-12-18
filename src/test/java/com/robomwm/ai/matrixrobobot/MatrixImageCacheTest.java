@@ -273,6 +273,48 @@ class MatrixImageCacheTest {
         }
     }
 
+    @Test
+    void deleteRedactedImageDeletesGuessAndCachedFile() throws Exception {
+        byte[] png = new byte[] { (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3 };
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/_matrix/client/v1/media/", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+            exchange.sendResponseHeaders(200, png.length);
+            exchange.getResponseBody().write(png);
+            exchange.close();
+        });
+        server.createContext("/summary", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            byte[] body = "{\"choices\":[{\"message\":{\"content\":\"A test image.\"}}]}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        Path dir = Files.createTempDirectory("image-redaction-delete-");
+        ImageSummaryService summaries = new ImageSummaryService(HttpClient.newHttpClient(), new ObjectMapper(),
+                List.of(new ImageSummaryService.Target("test",
+                        "http://127.0.0.1:" + server.getAddress().getPort() + "/summary", "key", "m")),
+                dir.resolve("image-summaries.json"));
+        try {
+            MatrixImageCache cache = new MatrixImageCache(HttpClient.newHttpClient(),
+                    "http://127.0.0.1:" + server.getAddress().getPort(), "token", dir.resolve("cache"));
+            cache.setSummaryService(summaries);
+            cache.prefetch("!room:x", "$redacted", "mxc://example.org/redacted", false);
+            awaitSummary(cache, "mxc://example.org/redacted");
+            assertTrue(awaitCached(cache, "!room:x", "$redacted", "mxc://example.org/redacted").startsWith("[image file="));
+
+            assertTrue(cache.deleteRedactedImage("!room:x", "$redacted", "mxc://example.org/redacted"));
+            assertNull(cache.placeholder("!room:x", "$redacted", "mxc://example.org/redacted"));
+            assertNull(cache.summaryFor("mxc://example.org/redacted"));
+        } finally {
+            summaries.shutdown();
+            server.stop(0);
+        }
+    }
+
     private static void awaitCondition(java.util.function.BooleanSupplier condition, String failureMessage)
             throws Exception {
         long deadline = System.currentTimeMillis() + 10_000;

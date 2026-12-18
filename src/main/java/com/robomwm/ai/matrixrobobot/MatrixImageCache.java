@@ -137,6 +137,25 @@ public final class MatrixImageCache {
         return deleted;
     }
 
+    public boolean deleteRedactedImage(String roomId, String eventId, String imageUrl) {
+        redactedEvents.add(eventKey(roomId, eventId));
+        Path dir = rootDir.resolve(sanitize(roomId));
+        String stem = sanitize(eventId) + ".";
+        LinkedHashSet<String> extensions = new LinkedHashSet<>();
+        if (imageUrl != null) extensions.add(extensionForUrl(imageUrl));
+        extensions.addAll(List.of("png", "jpg", "jpeg", "gif", "webp", "img"));
+        boolean deleted = false;
+        for (String extension : extensions) {
+            Path file = dir.resolve(stem + extension);
+            deleted |= deleteFileAndTmp(file);
+        }
+        ImageSummaryService service = summaryService;
+        if (imageUrl != null && service != null) {
+            deleted |= service.deleteSummary(imageUrl);
+        }
+        return deleted;
+    }
+
     private static boolean deleteFileAndTmp(Path file) {
         boolean deleted = false;
         try {
@@ -221,19 +240,7 @@ public final class MatrixImageCache {
             boolean allowSummary, boolean allowCaptionReply) {
         if (!allowSummary) return;
         if (redactedEvents.contains(eventKey(roomId, eventId))) return;
-        ImageSummaryService service = summaryService;
-        if (service == null) return;
-        String existing = service.summaryFor(imageUrl);
-        if (existing != null) {
-            if (allowCaptionReply) deliverCaption(roomId, eventId, existing);
-            return;
-        }
         enqueueSummary(roomId, eventId, imageUrl, cachedFile, allowCaptionReply);
-    }
-
-    private void deliverCaption(String roomId, String eventId, String caption) {
-        CaptionListener listener = captionListener;
-        if (listener != null) listener.onCaption(roomId, eventId, caption);
     }
 
     private Path downloadAndCache(String roomId, String eventId, String imageUrl) throws IOException, InterruptedException {

@@ -607,9 +607,9 @@ public class MatrixRobobot {
                 ? target.path("content").path("url").asText(null) : null;
         if (imageUrl == null || imageUrl.isBlank()) imageUrl = matrixImageCache.imageUrlForEvent(roomId, targetEventId);
         if (imageUrl == null || imageUrl.isBlank()) return;
-        if (matrixImageCache.deleteCachedIfUnsummarized(roomId, targetEventId, imageUrl)) {
-            System.out.println("Deleted cached image " + targetEventId + " in " + roomId
-                    + " without an AI image guess after redaction by " + redactor);
+        if (matrixImageCache.deleteRedactedImage(roomId, targetEventId, imageUrl)) {
+            System.out.println("Deleted AI image guess and cached image " + targetEventId + " in " + roomId
+                    + " after redaction by " + redactor);
         }
     }
 

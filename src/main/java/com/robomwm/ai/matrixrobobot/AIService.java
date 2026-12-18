@@ -388,6 +388,14 @@ public class AIService {
         return imagesCollectedForBound && imageUrls != null && !imageUrls.isEmpty();
     }
 
+    private boolean hasHistoryForAIQuery(RoomHistoryManager.ChatLogsResult history) {
+        if (history == null) return false;
+        if (history.logs != null && !history.logs.isEmpty()) return true;
+        return paseoClient != null
+                && shouldUsePaseoForImages(history.imageUrls != null, history.imageUrls)
+                && history.paseoLogs != null && !history.paseoLogs.isEmpty();
+    }
+
     static List<String> withImageSummaryHints(List<String> logs, List<String> eventIds,
             Map<String, String> hintByEventId) {
         if (logs == null || hintByEventId == null || hintByEventId.isEmpty()) return logs;
@@ -407,7 +415,8 @@ public class AIService {
         return annotated;
     }
 
-    private List<String> paseoLogsWithImageHints(List<String> logs, RoomHistoryManager.ChatLogsResult history) {
+    private List<String> paseoLogsWithImageHints(RoomHistoryManager.ChatLogsResult history) {
+        List<String> logs = history != null && history.paseoLogs != null ? history.paseoLogs : (history == null ? null : history.logs);
         if (imageCache == null || history == null || history.imageUrls == null || history.imageEventIds == null) {
             return logs;
         }
@@ -418,7 +427,8 @@ public class AIService {
                 hintByEventId.put(history.imageEventIds.get(i), hint);
             }
         }
-        return withImageSummaryHints(logs, history.eventIds, hintByEventId);
+        List<String> eventIds = history.paseoEventIds != null ? history.paseoEventIds : history.eventIds;
+        return withImageSummaryHints(logs, eventIds, hintByEventId);
     }
 
     static boolean shouldCollectImagesForUnreadSummary(String promptPrefix) {
@@ -632,14 +642,14 @@ public class AIService {
                 matrixClient.updateNoticeMessage(responseRoomId, statusEventId, history.errorMessage);
                 return;
             }
-            if (history.logs.isEmpty()) {
+            if (!hasHistoryForAIQuery(history)) {
                 matrixClient.updateNoticeMessage(responseRoomId, statusEventId,
                         "No chat logs found for " + timeInfo + " in " + exportRoomId + ".");
                 return;
             }
 
             history = prepareHistoryForQuery(responseRoomId, exportRoomId, history, abortFlag, statusEventId);
-            if (history == null || history.logs.isEmpty()) {
+            if (!hasHistoryForAIQuery(history)) {
                 return;
             }
 
@@ -715,14 +725,14 @@ public class AIService {
             String rangeStartLabel = firstRangeLabel(history);
             history = filterHistoryUserMessages(history, QUALITY_FILTER_USER);
 
-            if (history.logs.isEmpty()) {
+            if (!hasHistoryForAIQuery(history)) {
                 matrixClient.updateNoticeMessage(responseRoomId, statusEventId,
                         "No chat logs found for " + timeInfo + " in " + exportRoomId + " (after quality filtering).");
                 return;
             }
 
             history = prepareHistoryForQuery(responseRoomId, exportRoomId, history, abortFlag, statusEventId);
-            if (history == null || history.logs.isEmpty()) {
+            if (!hasHistoryForAIQuery(history)) {
                 return;
             }
 
@@ -874,13 +884,15 @@ public class AIService {
 
         if (paseoClient != null && shouldUsePaseoForImages(history.imageUrls != null, history.imageUrls)) {
             try {
-                String paseoPrompt = buildPrompt(question, paseoLogsWithImageHints(curLogs, history), promptPrefix,
+                String paseoPrompt = buildPrompt(question, paseoLogsWithImageHints(history), promptPrefix,
                         PASEO_IMAGE_HISTORY_INSTRUCTION);
                 String systemPrompt = skipSystem ? null : Prompts.SYSTEM_OVERVIEW;
                 PaseoDaemonClient.QueryResult paseoResult = AIRequestQueue.run("Paseo (" + paseoClient.provider() + ")",
                         () -> paseoClient.query(paseoPrompt, systemPrompt, List.of(), timeoutSeconds, abortFlag, null, true));
                 String raw = paseoResult.answer();
-                raw = linkTopicTimestamps(raw, history.logs, history.eventIds, exportRoomId);
+                List<String> paseoLogs = history.paseoLogs != null ? history.paseoLogs : history.logs;
+                List<String> paseoEventIds = history.paseoEventIds != null ? history.paseoEventIds : history.eventIds;
+                raw = linkTopicTimestamps(raw, paseoLogs, paseoEventIds, exportRoomId);
                 String answer = appendMessageLink(raw, exportRoomId, firstEventId, "Paseo", paseoResult.provider(),
                         paseoResult.shareUrl());
                 if (footer != null && !footer.isEmpty()) answer = answer + "\n\n" + footer;
@@ -898,6 +910,11 @@ public class AIService {
                 accumulatedStatus.append("Paseo (").append(paseoClient.provider()).append(") failed: ")
                         .append(errorMsg);
             }
+        }
+
+        if (curLogs.isEmpty() && !accumulatedStatus.isEmpty()) {
+            matrixClient.sendMarkdownNotice(responseRoomId, accumulatedStatus.toString());
+            return;
         }
 
         for (int i = 0; i < attempts.size(); i++) {
@@ -1794,7 +1811,7 @@ public class AIService {
                 return;
             }
 
-            if (result.logs.isEmpty()) {
+            if (!hasHistoryForAIQuery(result)) {
                 matrixClient.updateNoticeMessage(responseRoomId, statusEventId,
                         "No unread messages found for you in " + exportRoomId + ".");
                 return;
@@ -1868,7 +1885,7 @@ public class AIService {
             String rangeStartLabel = firstRangeLabel(result);
             result = filterHistoryUserMessages(result, QUALITY_FILTER_USER);
 
-            if (result.logs.isEmpty()) {
+            if (!hasHistoryForAIQuery(result)) {
                 matrixClient.updateNoticeMessage(responseRoomId, statusEventId,
                         "No unread messages found for you in " + exportRoomId + " (after quality filtering).");
                 return;
@@ -1931,7 +1948,7 @@ public class AIService {
                 return;
             }
 
-            if (history.logs.isEmpty()) {
+            if (!hasHistoryForAIQuery(history)) {
                 matrixClient.updateNoticeMessage(responseRoomId, statusEventId,
                         "No chat logs found in " + exportRoomId + ".");
                 return;
@@ -1998,7 +2015,7 @@ public class AIService {
             String rangeStartLabel = firstRangeLabel(history);
             history = filterHistoryUserMessages(history, QUALITY_FILTER_USER);
 
-            if (history.logs.isEmpty()) {
+            if (!hasHistoryForAIQuery(history)) {
                 matrixClient.updateNoticeMessage(responseRoomId, statusEventId,
                         "No chat logs found in " + exportRoomId + " (after quality filtering).");
                 return;
@@ -2749,17 +2766,45 @@ public class AIService {
 
     static RoomHistoryManager.ChatLogsResult filterHistoryUserMessages(
             RoomHistoryManager.ChatLogsResult history, String userId) {
+        return filterHistoryByUser(history, userId, false);
+    }
+
+    private static RoomHistoryManager.ChatLogsResult filterHistoryOnlyUserMessages(
+            RoomHistoryManager.ChatLogsResult history, String userId) {
+        return filterHistoryByUser(history, userId, true);
+    }
+
+    private static RoomHistoryManager.ChatLogsResult filterHistoryByUser(
+            RoomHistoryManager.ChatLogsResult history, String userId, boolean keepMatching) {
         List<String> filteredLogs = new ArrayList<>();
         List<String> filteredEventIds = history.eventIds == null ? null : new ArrayList<>();
         java.util.Set<String> retainedEventIds = new java.util.HashSet<>();
         for (int i = 0; i < history.logs.size(); i++) {
             String log = history.logs.get(i);
-            if (log.contains("<" + userId + ">")) continue;
+            if (log.contains("<" + userId + ">") != keepMatching) continue;
             filteredLogs.add(log);
             if (filteredEventIds != null && i < history.eventIds.size()) {
                 String eventId = history.eventIds.get(i);
                 filteredEventIds.add(eventId);
                 if (eventId != null) retainedEventIds.add(eventId);
+            }
+        }
+
+        List<String> filteredPaseoLogs = null;
+        List<String> filteredPaseoEventIds = null;
+        java.util.Set<String> retainedPaseoEventIds = new java.util.HashSet<>();
+        if (history.paseoLogs != null) {
+            filteredPaseoLogs = new ArrayList<>();
+            filteredPaseoEventIds = history.paseoEventIds == null ? null : new ArrayList<>();
+            for (int i = 0; i < history.paseoLogs.size(); i++) {
+                String log = history.paseoLogs.get(i);
+                if (log.contains("<" + userId + ">") != keepMatching) continue;
+                filteredPaseoLogs.add(log);
+                if (filteredPaseoEventIds != null && i < history.paseoEventIds.size()) {
+                    String eventId = history.paseoEventIds.get(i);
+                    filteredPaseoEventIds.add(eventId);
+                    if (eventId != null) retainedPaseoEventIds.add(eventId);
+                }
             }
         }
 
@@ -2770,10 +2815,13 @@ public class AIService {
             imageUrls = new ArrayList<>();
             imageCaptions = new ArrayList<>();
             imageEventIds = new ArrayList<>();
-            if (history.imageEventIds != null && history.eventIds != null) {
+            boolean hasPaseoEventIds = history.paseoLogs != null && history.paseoEventIds != null;
+            java.util.Set<String> retainedImageEventIds = hasPaseoEventIds
+                    ? retainedPaseoEventIds : retainedEventIds;
+            if (history.imageEventIds != null && (history.eventIds != null || hasPaseoEventIds)) {
                 for (int i = 0; i < history.imageUrls.size() && i < history.imageEventIds.size(); i++) {
                     String eventId = history.imageEventIds.get(i);
-                    if (!retainedEventIds.contains(eventId)) continue;
+                    if (!retainedImageEventIds.contains(eventId)) continue;
                     imageUrls.add(history.imageUrls.get(i));
                     imageEventIds.add(eventId);
                     if (history.imageCaptions != null && i < history.imageCaptions.size()) {
@@ -2784,20 +2832,8 @@ public class AIService {
         }
 
         return new RoomHistoryManager.ChatLogsResult(filteredLogs, history.firstEventId, history.errorMessage,
-                imageUrls, imageCaptions, imageEventIds, filteredEventIds, history.antispamApplied);
-    }
-
-    static List<String> filterOnlyUserMessages(List<String> logs, String userId) {
-        if (logs == null || logs.isEmpty()) {
-            return logs;
-        }
-        List<String> filtered = new ArrayList<>();
-        for (String log : logs) {
-            if (log.contains("<" + userId + ">")) {
-                filtered.add(log);
-            }
-        }
-        return filtered;
+                imageUrls, imageCaptions, imageEventIds, filteredEventIds,
+                filteredPaseoLogs, filteredPaseoEventIds, history.antispamApplied);
     }
 
     public void queryUserAsk(String responseRoomId, String exportRoomId, String targetUser, String question,
@@ -2834,7 +2870,7 @@ public class AIService {
                 return;
             }
 
-            if (history.logs.isEmpty()) {
+            if (!hasHistoryForAIQuery(history)) {
                 matrixClient.updateNoticeMessage(responseRoomId, statusEventId,
                         "No chat logs found in " + exportRoomId + ".");
                 return;
@@ -2843,10 +2879,9 @@ public class AIService {
             // Filter to only messages from the target user
             String rangeStartEventId = firstRangeEventId(history);
             String rangeStartLabel = firstRangeLabel(history);
-            history = new RoomHistoryManager.ChatLogsResult(
-                    filterOnlyUserMessages(history.logs, targetUser), history.firstEventId, history.errorMessage, history.antispamApplied);
+            history = filterHistoryOnlyUserMessages(history, targetUser);
 
-            if (history.logs.isEmpty()) {
+            if (!hasHistoryForAIQuery(history)) {
                 matrixClient.updateNoticeMessage(responseRoomId, statusEventId,
                         "No messages found from " + displayName + " in " + exportRoomId + ".");
                 return;

@@ -1,6 +1,7 @@
 package com.robomwm.ai.matrixrobobot;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -114,11 +115,18 @@ class RoomHistoryManagerTest {
             RoomHistoryManager.ChatLogsResult result = historyManager.fetchUnreadMessages(
                     "!room:x", "$read", ZoneId.of("UTC"), true, false, null, null);
 
-            assertTrue(result.logs.stream().anyMatch(line -> line.contains("[image removed]")));
+            assertFalse(result.logs.stream().anyMatch(line -> line.contains("[image removed]")));
+            assertTrue(result.paseoLogs.stream().anyMatch(line -> line.contains("[image removed]")));
             assertEquals(List.of("mxc://example.org/img.png"), result.imageUrls);
-            List<String> annotated = AIService.withImageSummaryHints(result.logs, result.eventIds,
+            List<String> annotated = AIService.withImageSummaryHints(result.paseoLogs, result.paseoEventIds,
                     Map.of("$img", "A guess."));
             assertTrue(annotated.stream().anyMatch(line -> line.contains("[ai-image-guess: \"A guess.\"]")));
+
+            summaries.deleteSummary("mxc://example.org/img.png");
+            List<String> afterDelete = AIService.withImageSummaryHints(result.paseoLogs, result.paseoEventIds,
+                    summaries.summaryFor("mxc://example.org/img.png") == null ? Map.of() : Map.of("$img", summaries.summaryFor("mxc://example.org/img.png")));
+            assertFalse(afterDelete.stream().anyMatch(line -> line.contains("[ai-image-guess:")));
+            assertTrue(afterDelete.stream().anyMatch(line -> line.contains("[image removed]")));
         } finally {
             summaries.shutdown();
         }

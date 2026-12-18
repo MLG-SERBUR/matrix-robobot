@@ -182,6 +182,29 @@ class ImageSummaryServiceTest {
     }
 
     @Test
+    void deleteSummaryRemovesGuessAndPersists() throws Exception {
+        Path store = Files.createTempDirectory("image-summary-delete-").resolve("image-summaries.json");
+        ImageSummaryService first = new ImageSummaryService(HttpClient.newHttpClient(), new ObjectMapper(), List.of(), store);
+        try {
+            first.putSummary("mxc://example.org/abc", "A dog runs in a park.", "test:m");
+            assertTrue(first.deleteSummary("mxc://example.org/abc"));
+            assertNull(first.summaryFor("mxc://example.org/abc"));
+            first.putSummary("mxc://example.org/abc", "Should not resurrect.", "test:m");
+            assertNull(first.summaryFor("mxc://example.org/abc"));
+        } finally {
+            first.shutdown();
+        }
+
+        ImageSummaryService second = new ImageSummaryService(HttpClient.newHttpClient(), new ObjectMapper(), List.of(), store);
+        try {
+            assertNull(second.summaryFor("mxc://example.org/abc"));
+            assertEquals(0, second.storedCount());
+        } finally {
+            second.shutdown();
+        }
+    }
+
+    @Test
     void enqueueRetriesAfter429ThenStoresSummary() throws Exception {
         AtomicInteger hits = new AtomicInteger();
         List<String> requestBodies = Collections.synchronizedList(new ArrayList<>());
