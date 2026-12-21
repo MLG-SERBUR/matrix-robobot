@@ -179,7 +179,8 @@ public class MatrixRobobot {
                 config.cerebrasApiKey, config.groqApiKey, config.openrouterApiKey, config.freeLlmApiKey,
                 config.ollamaProxyApiKey, config.ollamaProxyUrl,
                 config.cerebrasModels, config.groqModels, config.openrouterModels,
-                config.freeLlmModels, config.ollamaProxyModels, extraProviders, paseoClient, matrixImageCache);
+                config.freeLlmModels, config.ollamaProxyModels, extraProviders, paseoClient, matrixImageCache,
+                historyManager);
         SemanticSearchService semanticSearchService = new SemanticSearchService(client, mapper, url,
                 config.accessToken);
         CommandDispatcher dispatcher = new CommandDispatcher(client, mapper, url, config.accessToken,

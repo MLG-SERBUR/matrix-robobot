@@ -96,6 +96,17 @@ public class AIService {
             List<String> cerebrasModels, List<String> groqModels, List<String> openrouterModels,
             List<String> freeLlmModels, List<String> ollamaProxyModels, ExtraProviders extra,
             PaseoDaemonClient paseoClient, MatrixImageCache imageCache) {
+        this(client, mapper, homeserver, accessToken, cerebrasApiKey, groqApiKey, openrouterApiKey, freeLlmApiKey,
+                ollamaProxyApiKey, ollamaProxyUrl, cerebrasModels, groqModels, openrouterModels, freeLlmModels,
+                ollamaProxyModels, extra, paseoClient, imageCache, null);
+    }
+
+    public AIService(HttpClient client, ObjectMapper mapper, String homeserver, String accessToken,
+            String cerebrasApiKey, String groqApiKey, String openrouterApiKey, String freeLlmApiKey,
+            String ollamaProxyApiKey, String ollamaProxyUrl,
+            List<String> cerebrasModels, List<String> groqModels, List<String> openrouterModels,
+            List<String> freeLlmModels, List<String> ollamaProxyModels, ExtraProviders extra,
+            PaseoDaemonClient paseoClient, MatrixImageCache imageCache, RoomHistoryManager historyManager) {
         this.client = client;
         this.mapper = mapper;
         this.homeserver = homeserver;
@@ -116,7 +127,8 @@ public class AIService {
                 null, null, null, null, null, null, null, null, null, null, null, null, null);
         this.paseoClient = paseoClient;
         this.imageCache = imageCache;
-        this.historyManager = new RoomHistoryManager(client, mapper, homeserver, accessToken);
+        this.historyManager = historyManager != null ? historyManager
+                : new RoomHistoryManager(client, mapper, homeserver, accessToken);
         this.historyManager.setImageCache(imageCache);
         this.random = new Random();
     }

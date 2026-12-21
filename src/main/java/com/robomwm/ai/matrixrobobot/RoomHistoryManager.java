@@ -33,6 +33,8 @@ public class RoomHistoryManager {
     private static final DateTimeFormatter LEGACY_TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final DateTimeFormatter AI_DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private static final DateTimeFormatter AI_TIME_FORMATTER = DateTimeFormatter.ofPattern("H:mm");
+    private static final int MAX_REPLY_SNIPPET_CHARS = 100;
+    private static final Duration REPLY_PARENT_REQUEST_TIMEOUT = Duration.ofSeconds(10);
 
     @FunctionalInterface
     public interface ProgressCallback {
@@ -218,6 +220,10 @@ public class RoomHistoryManager {
             JsonNode local = getSyncedExportEvent(eventId);
             if (local != null) return local;
         }
+        return fetchRoomEventFromServer(roomId, eventId, Duration.ofSeconds(10));
+    }
+
+    private JsonNode fetchRoomEventFromServer(String roomId, String eventId, Duration timeout) {
         try {
             String url = homeserverUrl + "/_matrix/client/v3/rooms/"
                     + URLEncoder.encode(roomId, StandardCharsets.UTF_8)
@@ -225,7 +231,7 @@ public class RoomHistoryManager {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
                     .header("Authorization", "Bearer " + accessToken)
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(timeout)
                     .GET()
                     .build();
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
@@ -277,13 +283,13 @@ public class RoomHistoryManager {
                         imageUrls.add(indexedUrl);
                         imageCaptions.add(paseoBody);
                         imageEventIds.add(eventId);
-                        paseoRawLines.add(new RawLogLine(event.path("origin_server_ts").asLong(0), sender, paseoBody, eventId));
+                        paseoRawLines.add(createRawLogLine(event, paseoBody, indexedUrl, "[image removed]"));
                     }
                 }
                 continue;
             }
             long ts = event.path("origin_server_ts").asLong(0);
-            rawLines.add(new RawLogLine(ts, sender, body, eventId));
+            rawLines.add(createRawLogLine(event, body));
             if (collectImages) {
                 String paseoBody = body;
                 if (imageUrl != null && !imageUrl.isEmpty()) {
@@ -292,7 +298,7 @@ public class RoomHistoryManager {
                     imageCaptions.add(paseoBody);
                     imageEventIds.add(eventId);
                 }
-                paseoRawLines.add(new RawLogLine(ts, sender, paseoBody, eventId));
+                paseoRawLines.add(createRawLogLine(event, paseoBody, imageUrl, body));
             }
             if (progressCallback != null && rawLines.size() % 100 == 0) {
                 progressCallback.onProgress(rawLines.size(), estimateFormattedTokens(rawLines, zoneId, aiFriendlyTimestamps));
@@ -302,10 +308,10 @@ public class RoomHistoryManager {
             progressCallback.onProgress(rawLines.size(), estimateFormattedTokens(rawLines, zoneId, aiFriendlyTimestamps));
         }
         String firstEventId = rawLines.isEmpty() ? null : rawLines.get(0).eventId;
-        List<String> logs = formatLogLines(rawLines, zoneId, aiFriendlyTimestamps);
-        List<String> paseoLogs = paseoRawLines == null ? null : formatLogLines(paseoRawLines, zoneId, aiFriendlyTimestamps);
-        return new ChatLogsResult(logs, firstEventId, null,
-                imageUrls, imageCaptions, imageEventIds, extractEventIds(rawLines), paseoLogs,
+        ReplyFormattedLogs formatted = formatReplyLogs(rawLines, paseoRawLines, roomId, zoneId,
+                aiFriendlyTimestamps, abortFlag);
+        return new ChatLogsResult(formatted.logs, firstEventId, null,
+                imageUrls, imageCaptions, imageEventIds, extractEventIds(rawLines), formatted.paseoLogs,
                 paseoRawLines == null ? null : extractEventIds(paseoRawLines), false);
     }
 
@@ -360,6 +366,175 @@ public class RoomHistoryManager {
             previousDate = zonedTimestamp.toLocalDate();
         }
         return formatted;
+    }
+
+    private static String extractReplyToEventId(JsonNode event) {
+        String eventId = event.path("content").path("m.relates_to").path("m.in_reply_to").path("event_id").asText(null);
+        return eventId == null || eventId.isBlank() ? null : eventId;
+    }
+
+    private RawLogLine createRawLogLine(JsonNode event, String body) {
+        JsonNode content = event.path("content");
+        String msgType = content.path("msgtype").asText(null);
+        String imageUrl = "m.image".equals(msgType) ? content.path("url").asText(null) : null;
+        String imageCaption = "m.image".equals(msgType) ? content.path("body").asText(null) : null;
+        return createRawLogLine(event, body, imageUrl, imageCaption);
+    }
+
+    private RawLogLine createRawLogLine(JsonNode event, String body, String imageUrl, String imageCaption) {
+        return new RawLogLine(event.path("origin_server_ts").asLong(0), event.path("sender").asText(null), body,
+                event.path("event_id").asText(null), extractReplyToEventId(event),
+                event.path("content").path("msgtype").asText(null), imageUrl, imageCaption);
+    }
+
+    private static final class ReplyLookupState {
+        final Map<String, RawLogLine> fetchedParents = new HashMap<>();
+    }
+
+    private static final class ReplyFormattedLogs {
+        final List<String> logs;
+        final List<String> paseoLogs;
+
+        ReplyFormattedLogs(List<String> logs, List<String> paseoLogs) {
+            this.logs = logs;
+            this.paseoLogs = paseoLogs;
+        }
+    }
+
+    private ReplyFormattedLogs formatReplyLogs(List<RawLogLine> rawLines, List<RawLogLine> paseoRawLines,
+            String roomId, ZoneId zoneId, boolean aiFriendlyTimestamps,
+            java.util.concurrent.atomic.AtomicBoolean abortFlag) {
+        ReplyLookupState lookupState = new ReplyLookupState();
+        List<String> logs = formatLogLinesWithReplies(rawLines, indexRawLines(rawLines), roomId, zoneId,
+                aiFriendlyTimestamps, false, lookupState, abortFlag);
+        List<String> paseoLogs = paseoRawLines == null ? null
+                : formatLogLinesWithReplies(paseoRawLines, indexRawLines(paseoRawLines), roomId, zoneId,
+                        aiFriendlyTimestamps, true, lookupState, abortFlag);
+        return new ReplyFormattedLogs(logs, paseoLogs);
+    }
+
+    private static Map<String, RawLogLine> indexRawLines(List<RawLogLine> rawLines) {
+        Map<String, RawLogLine> byEventId = new HashMap<>();
+        for (RawLogLine line : rawLines) {
+            if (line.eventId != null && !line.eventId.isBlank()) byEventId.put(line.eventId, line);
+        }
+        return byEventId;
+    }
+
+    private List<String> formatLogLinesWithReplies(List<RawLogLine> rawLines, Map<String, RawLogLine> parentsById,
+            String roomId, ZoneId zoneId, boolean aiFriendlyTimestamps, boolean paseoMode,
+            ReplyLookupState lookupState, java.util.concurrent.atomic.AtomicBoolean abortFlag) {
+        List<String> formatted = new ArrayList<>(rawLines.size());
+        LocalDate previousDate = null;
+        ZoneId effectiveZoneId = normalizeZoneId(zoneId);
+        for (RawLogLine line : rawLines) {
+            var zonedTimestamp = Instant.ofEpochMilli(line.timestamp).atZone(effectiveZoneId);
+            String body = line.body;
+            String replyPrefix = "";
+            if (line.replyToEventId != null) {
+                RawLogLine parent = parentsById.get(line.replyToEventId);
+                if (parent == null) {
+                    parent = resolveReplyParent(roomId, line.replyToEventId, parentsById, lookupState, abortFlag);
+                }
+                if (parent != null) {
+                    replyPrefix = formatReplyPrefix(parent, roomId, effectiveZoneId, zonedTimestamp.toLocalDate(),
+                            aiFriendlyTimestamps, paseoMode);
+                    body = stripRichReplyFallback(body);
+                } else if (!hasRichReplyFallback(body)) {
+                    replyPrefix = "(reply to earlier message: [message unavailable]) ";
+                }
+            }
+            RawLogLine formattedLine = new RawLogLine(line.timestamp, line.sender, replyPrefix + body,
+                    line.eventId, line.replyToEventId, line.msgType, line.imageUrl, line.imageCaption);
+            formatted.add(formatLogLine(formattedLine, effectiveZoneId, previousDate, aiFriendlyTimestamps));
+            previousDate = zonedTimestamp.toLocalDate();
+        }
+        return formatted;
+    }
+
+    private RawLogLine resolveReplyParent(String roomId, String eventId, Map<String, RawLogLine> parentsById,
+            ReplyLookupState lookupState, java.util.concurrent.atomic.AtomicBoolean abortFlag) {
+        RawLogLine parent = parentsById.get(eventId);
+        if (parent != null) return parent;
+        if (lookupState.fetchedParents.containsKey(eventId)) return lookupState.fetchedParents.get(eventId);
+
+        JsonNode event = null;
+        if (roomId != null && roomId.equals(syncedExportRoomId)) {
+            event = getSyncedExportEvent(eventId);
+        }
+        if (event == null && (abortFlag == null || !abortFlag.get())) {
+            event = fetchRoomEventFromServer(roomId, eventId, REPLY_PARENT_REQUEST_TIMEOUT);
+        }
+        parent = event == null ? null : createReplyParentLine(roomId, eventId, event);
+        lookupState.fetchedParents.put(eventId, parent);
+        return parent;
+    }
+
+    private RawLogLine createReplyParentLine(String roomId, String eventId, JsonNode event) {
+        if (!"m.room.message".equals(event.path("type").asText(null)) || isNoticeMessage(event)) return null;
+        String sender = event.path("sender").asText(null);
+        if (sender == null) return null;
+        JsonNode content = event.path("content");
+        String msgType = content.path("msgtype").asText(null);
+        String body = content.path("body").asText(null);
+        String imageUrl = "m.image".equals(msgType) ? content.path("url").asText(null) : null;
+        String imageCaption = "m.image".equals(msgType) ? body : null;
+        if (body == null && "m.image".equals(msgType)) {
+            String indexedUrl = imageCache == null ? null : imageCache.imageUrlForEvent(roomId, eventId);
+            if (indexedUrl != null && !indexedUrl.isBlank()) imageUrl = indexedUrl;
+            body = "[image removed]";
+            imageCaption = body;
+        }
+        if (body == null) return null;
+        return new RawLogLine(event.path("origin_server_ts").asLong(0), sender, body,
+                event.path("event_id").asText(eventId), extractReplyToEventId(event), msgType, imageUrl, imageCaption);
+    }
+
+    private String formatReplyPrefix(RawLogLine parent, String roomId, ZoneId zoneId, LocalDate replyDate,
+            boolean aiFriendlyTimestamps, boolean paseoMode) {
+        String snippet = parent.body;
+        if (parent.replyToEventId != null) snippet = stripRichReplyFallback(snippet);
+        if ("m.image".equals(parent.msgType)) {
+            String imageCaption = parent.imageCaption;
+            if (parent.replyToEventId != null) imageCaption = stripRichReplyFallback(imageCaption);
+            if (paseoMode && parent.imageUrl != null && !parent.imageUrl.isBlank()) {
+                snippet = formatImagePlaceholder(roomId, parent.eventId, parent.imageUrl,
+                        imageCaption == null ? "[image]" : imageCaption);
+            } else if (!paseoMode) {
+                String caption = imageCaption == null ? "" : imageCaption.trim();
+                snippet = "[image]" + (caption.isEmpty() ? "" : " " + caption);
+            } else if (snippet == null || snippet.isBlank()) {
+                snippet = "[image]";
+            }
+        } else if ("m.video".equals(parent.msgType)) {
+            snippet = "[video]" + (snippet == null || snippet.isBlank() ? "" : " " + snippet.trim());
+        }
+        if (snippet == null || snippet.isBlank()) snippet = "[message unavailable]";
+        snippet = snippet.replaceAll("\\s+", " ").trim();
+        if (snippet.length() > MAX_REPLY_SNIPPET_CHARS) {
+            snippet = snippet.substring(0, MAX_REPLY_SNIPPET_CHARS - 3) + "...";
+        }
+        String timestamp = formatReplyTimestamp(parent.timestamp, zoneId, replyDate, aiFriendlyTimestamps);
+        return "(reply to " + parent.sender + " " + timestamp + ": \"" + snippet + "\") ";
+    }
+
+    private static String formatReplyTimestamp(long timestamp, ZoneId zoneId, LocalDate replyDate,
+            boolean aiFriendlyTimestamps) {
+        var parentTimestamp = Instant.ofEpochMilli(timestamp).atZone(normalizeZoneId(zoneId));
+        if (!aiFriendlyTimestamps) return parentTimestamp.format(LEGACY_TIMESTAMP_FORMATTER);
+        String time = parentTimestamp.format(AI_TIME_FORMATTER);
+        return parentTimestamp.toLocalDate().equals(replyDate)
+                ? time : parentTimestamp.format(AI_DATE_FORMATTER) + " " + time;
+    }
+
+    private static boolean hasRichReplyFallback(String body) {
+        return body != null && body.startsWith("> <@") && body.indexOf("\n\n") >= 0;
+    }
+
+    private static String stripRichReplyFallback(String body) {
+        if (!hasRichReplyFallback(body)) return body;
+        String replyBody = body.substring(body.indexOf("\n\n") + 2).trim();
+        return replyBody.isEmpty() ? body : replyBody;
     }
 
     private int estimateFormattedTokens(List<RawLogLine> rawLines, ZoneId zoneId, boolean aiFriendlyTimestamps) {
@@ -692,11 +867,11 @@ public class RoomHistoryManager {
                                     imageUrls.add(indexedUrl);
                                     imageCaptions.add(paseoBody);
                                     imageEventIds.add(eventId);
-                                    paseoRawLines.add(new RawLogLine(originServerTs, sender, paseoBody, eventId));
+                                    paseoRawLines.add(createRawLogLine(ev, paseoBody, indexedUrl, "[image removed]"));
                                 }
                             }
                         } else {
-                            rawLines.add(new RawLogLine(originServerTs, sender, body, eventId));
+                            rawLines.add(createRawLogLine(ev, body));
                             if (collectImages) {
                                 String paseoBody = body;
                                 if (imageUrl != null && !imageUrl.isEmpty()) {
@@ -705,7 +880,7 @@ public class RoomHistoryManager {
                                     imageCaptions.add(paseoBody);
                                     imageEventIds.add(eventId);
                                 }
-                                paseoRawLines.add(new RawLogLine(originServerTs, sender, paseoBody, eventId));
+                                paseoRawLines.add(createRawLogLine(ev, paseoBody, imageUrl, body));
                             }
 
                             if (firstEventId == null)
@@ -747,15 +922,17 @@ public class RoomHistoryManager {
             }
         }
 
+        ReplyFormattedLogs formatted = formatReplyLogs(rawLines, paseoRawLines, roomId, zoneId,
+                aiFriendlyTimestamps, abortFlag);
         return new ChatLogsResult(
-                formatLogLines(rawLines, zoneId, aiFriendlyTimestamps),
+                formatted.logs,
                 firstEventId,
                 null,
                 imageUrls,
                 imageCaptions,
                 imageEventIds,
                 extractEventIds(rawLines),
-                collectImages ? formatLogLines(paseoRawLines, zoneId, aiFriendlyTimestamps) : null,
+                formatted.paseoLogs,
                 collectImages ? extractEventIds(paseoRawLines) : null,
                 false);
     }
@@ -878,11 +1055,11 @@ public class RoomHistoryManager {
                                     imageUrls.add(indexedUrl);
                                     imageCaptions.add(paseoBody);
                                     imageEventIds.add(eventId);
-                                    paseoRawLines.add(new RawLogLine(originServerTs, sender, paseoBody, eventId));
+                                    paseoRawLines.add(createRawLogLine(ev, paseoBody, indexedUrl, "[image removed]"));
                                 }
                             }
                         } else {
-                            rawLines.add(new RawLogLine(originServerTs, sender, body, eventId));
+                            rawLines.add(createRawLogLine(ev, body));
                             if (collectImages) {
                                 String paseoBody = body;
                                 if (imageUrl != null && !imageUrl.isEmpty()) {
@@ -891,7 +1068,7 @@ public class RoomHistoryManager {
                                     imageCaptions.add(paseoBody);
                                     imageEventIds.add(eventId);
                                 }
-                                paseoRawLines.add(new RawLogLine(originServerTs, sender, paseoBody, eventId));
+                                paseoRawLines.add(createRawLogLine(ev, paseoBody, imageUrl, body));
                             }
 
                             firstEventId = eventId;
@@ -929,15 +1106,17 @@ public class RoomHistoryManager {
             Collections.reverse(imageCaptions);
             Collections.reverse(imageEventIds);
         }
+        ReplyFormattedLogs formatted = formatReplyLogs(rawLines, paseoRawLines, roomId, zoneId,
+                aiFriendlyTimestamps, abortFlag);
         return new ChatLogsResult(
-                formatLogLines(rawLines, zoneId, aiFriendlyTimestamps),
+                formatted.logs,
                 firstEventId,
                 null,
                 imageUrls,
                 imageCaptions,
                 imageEventIds,
                 extractEventIds(rawLines),
-                collectImages ? formatLogLines(paseoRawLines, zoneId, aiFriendlyTimestamps) : null,
+                formatted.paseoLogs,
                 collectImages ? extractEventIds(paseoRawLines) : null,
                 false);
     }
@@ -1338,12 +1517,12 @@ public class RoomHistoryManager {
                                         imageUrls.add(indexedUrl);
                                         imageCaptions.add(paseoBody);
                                         imageEventIds.add(eventId);
-                                        paseoRawLines.add(new RawLogLine(originServerTs, sender, paseoBody, eventId));
+                                        paseoRawLines.add(createRawLogLine(ev, paseoBody, indexedUrl, "[image removed]"));
                                     }
                                 }
                                 continue;
                             }
-                            rawLines.add(new RawLogLine(originServerTs, sender, body, eventId));
+                            rawLines.add(createRawLogLine(ev, body));
                             if (collectImages) {
                                 String paseoBody = body;
                                 if (imageUrl != null && !imageUrl.isEmpty()) {
@@ -1352,7 +1531,7 @@ public class RoomHistoryManager {
                                     imageCaptions.add(paseoBody);
                                     imageEventIds.add(eventId);
                                 }
-                                paseoRawLines.add(new RawLogLine(originServerTs, sender, paseoBody, eventId));
+                                paseoRawLines.add(createRawLogLine(ev, paseoBody, imageUrl, body));
                             }
                             firstEventId = eventId;
                         }
@@ -1376,16 +1555,20 @@ public class RoomHistoryManager {
                 Collections.reverse(imageCaptions);
                 Collections.reverse(imageEventIds);
             }
-            return new ChatLogsResult(formatLogLines(rawLines, zoneId, aiFriendlyTimestamps), firstEventId, null,
+            ReplyFormattedLogs formatted = formatReplyLogs(rawLines, paseoRawLines, roomId, zoneId,
+                    aiFriendlyTimestamps, abortFlag);
+            return new ChatLogsResult(formatted.logs, firstEventId, null,
                     imageUrls, imageCaptions, imageEventIds, extractEventIds(rawLines),
-                    collectImages ? formatLogLines(paseoRawLines, zoneId, aiFriendlyTimestamps) : null,
+                    formatted.paseoLogs,
                     collectImages ? extractEventIds(paseoRawLines) : null,
                     false);
         } catch (Exception e) {
             System.err.println("Error fetching unread messages: " + e.getMessage());
-            return new ChatLogsResult(formatLogLines(rawLines, zoneId, aiFriendlyTimestamps), null, null,
+            ReplyFormattedLogs formatted = formatReplyLogs(rawLines, paseoRawLines, roomId, zoneId,
+                    aiFriendlyTimestamps, abortFlag);
+            return new ChatLogsResult(formatted.logs, null, null,
                     imageUrls, imageCaptions, imageEventIds, extractEventIds(rawLines),
-                    collectImages ? formatLogLines(paseoRawLines, zoneId, aiFriendlyTimestamps) : null,
+                    formatted.paseoLogs,
                     collectImages ? extractEventIds(paseoRawLines) : null,
                     false);
         }
@@ -1526,7 +1709,7 @@ public class RoomHistoryManager {
                     if (body != null && sender != null) {
                         if (includeTimestamp) {
                             long originServerTs = ev.path("origin_server_ts").asLong(0);
-                            RawLogLine rawLine = new RawLogLine(originServerTs, sender, body, eventId);
+                            RawLogLine rawLine = createRawLogLine(ev, body);
                             rawLines.add(rawLine);
                             // Running total over appended (newest-first) lines. Each line's
                             // cost depends only on itself and whether it shares a date with
@@ -1594,7 +1777,9 @@ public class RoomHistoryManager {
         }
         if (includeTimestamp) {
             Collections.reverse(rawLines);
-            return new ChatLogsResult(formatLogLines(rawLines, zoneId, aiFriendlyTimestamps), firstEventId, null, extractEventIds(rawLines));
+            ReplyFormattedLogs formatted = formatReplyLogs(rawLines, null, roomId, zoneId,
+                    aiFriendlyTimestamps, abortFlag);
+            return new ChatLogsResult(formatted.logs, firstEventId, null, extractEventIds(rawLines));
         }
 
         Collections.reverse(logs);
@@ -1792,11 +1977,24 @@ final class RawLogLine {
     final String sender;
     final String body;
     final String eventId;
+    final String replyToEventId;
+    final String msgType;
+    final String imageUrl;
+    final String imageCaption;
 
     RawLogLine(long timestamp, String sender, String body, String eventId) {
+        this(timestamp, sender, body, eventId, null, null, null, null);
+    }
+
+    RawLogLine(long timestamp, String sender, String body, String eventId, String replyToEventId,
+            String msgType, String imageUrl, String imageCaption) {
         this.timestamp = timestamp;
         this.sender = sender;
         this.body = body;
         this.eventId = eventId;
+        this.replyToEventId = replyToEventId;
+        this.msgType = msgType;
+        this.imageUrl = imageUrl;
+        this.imageCaption = imageCaption;
     }
 }
