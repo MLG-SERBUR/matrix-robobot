@@ -407,10 +407,9 @@ public class MatrixRobobot {
                                                     if ("null".equals(ctxPaseoAgentId) || (ctxPaseoAgentId != null && ctxPaseoAgentId.isEmpty())) ctxPaseoAgentId = null;
                                                     if (ctxStart != null && !ctxStart.isEmpty() && ctxEnd != null && !ctxEnd.isEmpty()) {
                                                         String ctxRoom = context.path("exportRoomId").asText(config.exportRoomId);
-                                                        boolean ctxFiltered = context.path("filtered").asBoolean(false);
                                                         String ctxTimezone = context.path("timezone").asText(null);
                                                         if ("null".equals(ctxTimezone)) ctxTimezone = null;
-                                                        System.out.println("!ask reply to bot detected (filtered=" + ctxFiltered + ", timezone=" + ctxTimezone + ", paseoAgent=" + (ctxPaseoAgentId != null) + ")! Using bounded context...");
+                                                        System.out.println("!ask reply to bot detected (timezone=" + ctxTimezone + ", paseoAgent=" + (ctxPaseoAgentId != null) + ")! Using bounded context...");
                                                         AtomicBoolean abortFlag = new AtomicBoolean(false);
                                                         runningOperations.put(sender, abortFlag);
                                                         final int fHours = Integer.MAX_VALUE;
@@ -419,7 +418,6 @@ public class MatrixRobobot {
                                                         final String fStart = ctxStart;
                                                         final String fEnd = ctxEnd;
                                                         final String fRoom = ctxRoom;
-                                                        final boolean fFiltered = ctxFiltered;
                                                         final String fTimezone = ctxTimezone;
                                                         String question = actualBodyForAsk.replaceFirst("^!ask\\s*", "").trim();
                                                         if (question.isEmpty()) question = null;
@@ -438,14 +436,10 @@ public class MatrixRobobot {
                                                                     zoneId = timezoneService.getZoneIdForUser(sender);
                                                                 }
                                                                 if (zoneId == null) zoneId = java.time.ZoneId.of("UTC");
-                                                                if (fPaseoAgentId != null && aiService.tryPaseoFollowUp(responseRoomId, fRoom, fStart, fEnd, fFiltered, zoneId, fPaseoAgentId, fQuestion, abortFlag)) {
+                                                                if (fPaseoAgentId != null && aiService.tryPaseoFollowUp(responseRoomId, fRoom, fStart, fEnd, zoneId, fPaseoAgentId, fQuestion, abortFlag)) {
                                                                     return;
                                                                 }
-                                                                if (fFiltered) {
-                                                                    aiService.queryAIFiltered(responseRoomId, fRoom, fHours, null, fQuestion, fStart, fEnd, true, zoneId, fMax, AIService.Prompts.ASK_PREFIX, abortFlag, AIService.Backend.AUTO);
-                                                                } else {
-                                                                    aiService.queryAI(responseRoomId, fRoom, fHours, null, fQuestion, fStart, fEnd, true, zoneId, fMax, AIService.Prompts.ASK_PREFIX, abortFlag, AIService.Backend.AUTO);
-                                                                }
+                                                                aiService.queryAI(responseRoomId, fRoom, fHours, null, fQuestion, fStart, fEnd, true, zoneId, fMax, AIService.Prompts.ASK_PREFIX, abortFlag, AIService.Backend.AUTO);
                                                             } finally {
                                                                 runningOperations.remove(sender);
                                                             }
@@ -453,16 +447,14 @@ public class MatrixRobobot {
                                                         isAskReplyHandled = true;
                                                     } else {
                                                         // Unbounded (!ask output carries start=null): still use
-                                                        // metadata (room/filter/timezone) with fresh token-limited gather.
+                                                        // metadata (room/timezone) with fresh token-limited gather.
                                                         String ctxRoom = context.path("exportRoomId").asText(config.exportRoomId);
-                                                        boolean ctxFiltered = context.path("filtered").asBoolean(false);
                                                         String ctxTimezone = context.path("timezone").asText(null);
                                                         if ("null".equals(ctxTimezone)) ctxTimezone = null;
-                                                        System.out.println("!ask reply to bot detected (unbounded, filtered=" + ctxFiltered + ", timezone=" + ctxTimezone + ", paseoAgent=" + (ctxPaseoAgentId != null) + ")! Using metadata with fresh gather...");
+                                                        System.out.println("!ask reply to bot detected (unbounded, timezone=" + ctxTimezone + ", paseoAgent=" + (ctxPaseoAgentId != null) + ")! Using metadata with fresh gather...");
                                                         AtomicBoolean abortFlag = new AtomicBoolean(false);
                                                         runningOperations.put(sender, abortFlag);
                                                         final String fRoom = ctxRoom;
-                                                        final boolean fFiltered = ctxFiltered;
                                                         final String fTimezone = ctxTimezone;
                                                         final String fCtxStart = ctxStart;
                                                         final String fCtxEnd = ctxEnd;
@@ -484,14 +476,10 @@ public class MatrixRobobot {
                                                                     zoneId = timezoneService.getZoneIdForUser(sender);
                                                                 }
                                                                 if (zoneId == null) zoneId = java.time.ZoneId.of("UTC");
-                                                                if (fPaseoAgentId != null && aiService.tryPaseoFollowUp(responseRoomId, fRoom, fCtxStart, fCtxEnd, fFiltered, zoneId, fPaseoAgentId, fQuestion, abortFlag)) {
+                                                                if (fPaseoAgentId != null && aiService.tryPaseoFollowUp(responseRoomId, fRoom, fCtxStart, fCtxEnd, zoneId, fPaseoAgentId, fQuestion, abortFlag)) {
                                                                     return;
                                                                 }
-                                                                if (fFiltered) {
-                                                                    aiService.queryAskFiltered(responseRoomId, fRoom, null, fQuestion, AIService.Prompts.ASK_PREFIX, abortFlag, null, AIService.AI_TIMEOUT_SECONDS, AIService.Backend.AUTO, zoneId);
-                                                                } else {
-                                                                    aiService.queryAsk(responseRoomId, fRoom, null, fQuestion, AIService.Prompts.ASK_PREFIX, abortFlag, null, AIService.AI_TIMEOUT_SECONDS, AIService.Backend.AUTO, zoneId);
-                                                                }
+                                                                aiService.queryAsk(responseRoomId, fRoom, null, fQuestion, AIService.Prompts.ASK_PREFIX, abortFlag, null, AIService.AI_TIMEOUT_SECONDS, AIService.Backend.AUTO, zoneId);
                                                             } finally {
                                                                 runningOperations.remove(sender);
                                                             }

@@ -60,7 +60,6 @@ public class AIService {
     protected final RoomHistoryManager historyManager;
     protected final Random random;
     public static final int AI_TIMEOUT_SECONDS = 1200;
-    public static final String QUALITY_FILTER_USER = "@buynbadrah:mikuplushfarm.ovh";
     protected final List<String> cerebrasModels;
     protected final List<String> groqModels;
     protected final List<String> openrouterModels;
@@ -246,9 +245,9 @@ public class AIService {
     public static final int GEMINI_INPUT_LIMIT = 250000;
     // SambaNova free: no per-minute token cap published (20 RPM / 20 RPD /
     // 200K TPD per model); binding per-request limit is model context, min
-    // 128K across configured models (DeepSeek-V3.1, Llama-3.3-70B).
+    // 128K across configured models (GLM-5.3, gpt-oss-120b).
     public static final int SAMBANOVA_INPUT_LIMIT = 128000;
-    // Z.ai free Flash models (glm-4.7/4.5-flash, $0): ~200K context, no
+    // Z.ai free Flash models (glm-5.4/5.3-flash, $0): ~200K context, no
     // published TPM; context binds per request.
     public static final int ZAI_INPUT_LIMIT = 200000;
     // Cloudflare Workers AI: 300 RPM text-gen, 10K neurons/day free; no
@@ -259,7 +258,7 @@ public class AIService {
     // (its advertised context is 1M); other listed values are model contexts.
     public static final int OLLAMA_MINIMAX_M3_INPUT_LIMIT = 1000000;
     public static final int OLLAMA_BEAM_INPUT_LIMIT = 800000;
-    public static final int OLLAMA_NEMOTRON_3_ULTRA_INPUT_LIMIT = 256000;
+    public static final int OLLAMA_NEMOTRON_3_5_SUPER_INPUT_LIMIT = 256000;
     public static final int OLLAMA_GPT_OSS_INPUT_LIMIT = 128000;
     public static final int OLLAMA_GEMMA4_31B_INPUT_LIMIT = 256000;
     // Mistral free (Experiment), OpenRouter :free (model-dependent context),
@@ -320,7 +319,7 @@ public class AIService {
         String normalized = model.toLowerCase();
         if (normalized.startsWith("beam")) return OLLAMA_BEAM_INPUT_LIMIT;
         if (normalized.contains("minimax-m3")) return OLLAMA_MINIMAX_M3_INPUT_LIMIT;
-        if (normalized.contains("nemotron-3-ultra")) return OLLAMA_NEMOTRON_3_ULTRA_INPUT_LIMIT;
+        if (normalized.contains("nemotron-3.5-super")) return OLLAMA_NEMOTRON_3_5_SUPER_INPUT_LIMIT;
         if (normalized.contains("gpt-oss")) return OLLAMA_GPT_OSS_INPUT_LIMIT;
         if (normalized.contains("gemma4:31b")) return OLLAMA_GEMMA4_31B_INPUT_LIMIT;
         return null;
@@ -558,17 +557,11 @@ public class AIService {
     public static final ThreadLocal<Map<String, Object>> threadExtraContent = new ThreadLocal<>();
 
     static Map<String, Object> buildHistoryContext(String exportRoomId, String startEventId, String endEventId,
-            boolean filtered) {
-        return buildHistoryContext(exportRoomId, startEventId, endEventId, filtered, null);
-    }
-
-    static Map<String, Object> buildHistoryContext(String exportRoomId, String startEventId, String endEventId,
-            boolean filtered, ZoneId zoneId) {
+            ZoneId zoneId) {
         java.util.Map<String, Object> botContext = new java.util.HashMap<>();
         botContext.put("startEventId", startEventId);
         botContext.put("endEventId", endEventId != null ? endEventId : startEventId);
         botContext.put("exportRoomId", exportRoomId);
-        botContext.put("filtered", filtered);
         if (zoneId != null) {
             botContext.put("timezone", zoneId.getId());
         }
@@ -606,7 +599,7 @@ public class AIService {
             java.util.concurrent.atomic.AtomicBoolean abortFlag, Backend preferredBackend) {
         RoomHistoryManager.EventInfo latestMsg = historyManager.getLatestMessage(exportRoomId);
         java.util.Map<String, Object> botContext = buildHistoryContext(exportRoomId, startEventId,
-                latestMsg.eventId, false, zoneId);
+                latestMsg.eventId, zoneId);
         java.util.Map<String, Object> extra = new java.util.HashMap<>();
         extra.put("ai.matrixrobobot.context", botContext);
         threadExtraContent.set(extra);
@@ -676,90 +669,6 @@ public class AIService {
         }
     }
 
-    /**
-     * Quality-filtered variant of queryAI that removes messages from QUALITY_FILTER_USER.
-     */
-    public void queryAIFiltered(String responseRoomId, String exportRoomId, int hours, String fromToken, String question,
-            String startEventId, String endEventId, boolean forward, ZoneId zoneId, int maxMessages, String promptPrefix,
-            java.util.concurrent.atomic.AtomicBoolean abortFlag, Backend preferredBackend) {
-        RoomHistoryManager.EventInfo latestMsg = historyManager.getLatestMessage(exportRoomId);
-        java.util.Map<String, Object> botContext = buildHistoryContext(exportRoomId, startEventId,
-                latestMsg.eventId, true, zoneId);
-        java.util.Map<String, Object> extra = new java.util.HashMap<>();
-        extra.put("ai.matrixrobobot.context", botContext);
-        threadExtraContent.set(extra);
-
-        MatrixClient matrixClient = new MatrixClient(client, mapper, homeserver, accessToken);
-        try {
-            final String timeInfo;
-            if (startEventId != null) {
-                timeInfo = (forward ? "after " : "before ") + "message " + startEventId + " (limit "
-                        + (maxMessages > 0 ? maxMessages + " messages" : hours + "h") + ")";
-            } else if (maxMessages > 0) {
-                timeInfo = "last " + maxMessages + " messages";
-            } else {
-                timeInfo = "last " + (hours > 0 ? hours + "h" : "all history");
-            }
-
-            String gatherMsg = "\uD83D\uDCE8 Gathering " + timeInfo + " (quality filtered)...";
-            String statusEventId = matrixClient.sendNoticeWithEventId(responseRoomId, gatherMsg);
-            long gatherStart = System.currentTimeMillis();
-            java.util.concurrent.atomic.AtomicBoolean gatherTimedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
-            RoomHistoryManager.ProgressCallback progressCallback = (msgCount, estTokens) -> {
-                if (System.currentTimeMillis() - gatherStart > GATHER_TIMEOUT_MS) {
-                    gatherTimedOut.set(true);
-                    if (abortFlag != null) abortFlag.set(true);
-                }
-            };
-
-            RoomHistoryManager.ChatLogsResult history = fetchHistoryForQuery(exportRoomId, hours, fromToken,
-                    startEventId, endEventId, forward, zoneId, maxMessages, abortFlag, progressCallback);
-
-            long gatherElapsed = System.currentTimeMillis() - gatherStart;
-            if (gatherTimedOut.get() || gatherElapsed > GATHER_TIMEOUT_MS) {
-                String gatheredStr = history != null && history.logs != null ? String.valueOf(history.logs.size()) : "0";
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId,
-                        gatherMsg + " Aborted: gathering took over " + (GATHER_TIMEOUT_MS / 1000) + " seconds (" + gatheredStr + " messages gathered).");
-                return;
-            }
-            if (abortFlag != null && abortFlag.get()) {
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId, "Gathering aborted.");
-                return;
-            }
-
-            if (history.errorMessage != null) {
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId, history.errorMessage);
-                return;
-            }
-
-            // Apply quality filter
-            String rangeStartEventId = firstRangeEventId(history);
-            String rangeStartLabel = firstRangeLabel(history);
-            history = filterHistoryUserMessages(history, QUALITY_FILTER_USER);
-
-            if (!hasHistoryForAIQuery(history)) {
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId,
-                        "No chat logs found for " + timeInfo + " in " + exportRoomId + " (after quality filtering).");
-                return;
-            }
-
-            history = prepareHistoryForQuery(responseRoomId, exportRoomId, history, abortFlag, statusEventId);
-            if (!hasHistoryForAIQuery(history)) {
-                return;
-            }
-
-            updateGatheredNotice(matrixClient, responseRoomId, exportRoomId, statusEventId, history.logs.size(),
-                    rangeStartEventId, rangeStartLabel, null,
-                    formatRequestTokenEstimates(question, history.logs, promptPrefix));
-
-            performAIQuery(responseRoomId, exportRoomId, history, question, promptPrefix, abortFlag, preferredBackend, null, AI_TIMEOUT_SECONDS, statusEventId, null, true);
-
-        } catch (Exception e) {
-            e.printStackTrace();
-            matrixClient.sendMarkdownNotice(responseRoomId, "Error querying AI: " + e.getMessage());
-        }
-    }
-
     protected RoomHistoryManager.ChatLogsResult fetchHistoryForQuery(String exportRoomId, int hours, String fromToken,
             String startEventId, String endEventId, boolean forward, ZoneId zoneId, int maxMessages,
             java.util.concurrent.atomic.AtomicBoolean abortFlag, RoomHistoryManager.ProgressCallback progressCallback) {
@@ -777,13 +686,8 @@ public class AIService {
     protected void performAIQuery(String responseRoomId, String exportRoomId, RoomHistoryManager.ChatLogsResult history,
                                 String question, String promptPrefix, java.util.concurrent.atomic.AtomicBoolean abortFlag,
                                 Backend preferredBackend, String forcedModel, int timeoutSeconds, String statusEventId, String footer) {
-        performAIQuery(responseRoomId, exportRoomId, history, question, promptPrefix, abortFlag, preferredBackend, forcedModel, timeoutSeconds, statusEventId, footer, false, false, null, null);
-    }
-
-    protected void performAIQuery(String responseRoomId, String exportRoomId, RoomHistoryManager.ChatLogsResult history,
-                                String question, String promptPrefix, java.util.concurrent.atomic.AtomicBoolean abortFlag,
-                                Backend preferredBackend, String forcedModel, int timeoutSeconds, String statusEventId, String footer, boolean skipUserFilterRetry) {
-        performAIQuery(responseRoomId, exportRoomId, history, question, promptPrefix, abortFlag, preferredBackend, forcedModel, timeoutSeconds, statusEventId, footer, skipUserFilterRetry, false, null, null);
+        performAIQuery(responseRoomId, exportRoomId, history, question, promptPrefix, abortFlag, preferredBackend,
+                forcedModel, timeoutSeconds, statusEventId, footer, null, null);
     }
 
     /**
@@ -873,8 +777,8 @@ public class AIService {
 
     protected void performAIQuery(String responseRoomId, String exportRoomId, RoomHistoryManager.ChatLogsResult history,
                                 String question, String promptPrefix, java.util.concurrent.atomic.AtomicBoolean abortFlag,
-                                Backend preferredBackend, String forcedModel, int timeoutSeconds, String statusEventId, String footer, boolean skipUserFilterRetry, boolean calibrationRetryDone,
-                                String gatherFromToken, ZoneId gatherZoneId) {
+                                Backend preferredBackend, String forcedModel, int timeoutSeconds, String statusEventId,
+                                String footer, String gatherFromToken, ZoneId gatherZoneId) {
         if (abortFlag != null && abortFlag.get()) return;
         MatrixClient matrixClient = new MatrixClient(client, mapper, homeserver, accessToken);
 
@@ -976,18 +880,14 @@ public class AIService {
                 // Always allow fallback for OLLAMA_PROXY since it's not 24/7
                 // Otherwise only fallback in AUTO mode and if not the last attempt
                 if ((preferredBackend != Backend.AUTO && provider.backend != Backend.OLLAMA_PROXY) || i == attempts.size() - 1) {
-                    if (i == attempts.size() - 1 && !antispamApplied && !skipUserFilterRetry) {
-                        // All providers failed, try removing messages from specific spammy user first
-                        System.out.println("All providers failed, retrying with specific user filtering...");
-                        String retryNotice = accumulatedStatus.toString() + "\nAll providers failed. Removing spammer messages from specific spammy user and retrying...";
+                    if (i == attempts.size() - 1 && !antispamApplied) {
+                        System.out.println("All providers failed, retrying with antispam filtering...");
+                        String retryNotice = accumulatedStatus.toString() + "\nAll providers failed. Applying antispam filtering and retrying...";
                         batchEventId = matrixClient.sendNoticeWithEventId(responseRoomId, retryNotice);
-                        
-                        // Create filtered history removing messages from the specific user (keeps prior trims)
-                        RoomHistoryManager.ChatLogsResult filteredHistory = new RoomHistoryManager.ChatLogsResult(
-                                filterUserMessages(curLogs, "@buynbadrah:mikuplushfarm.ovh"), firstEventId, history.errorMessage, false);
-                        
-                        // Retry with specific user filtering
-                        performAIQueryWithUserFilter(responseRoomId, exportRoomId, filteredHistory, question, promptPrefix, 
+
+                        RoomHistoryManager.ChatLogsResult retryHistory = new RoomHistoryManager.ChatLogsResult(
+                                new ArrayList<>(curLogs), firstEventId, history.errorMessage, false);
+                        performAIQueryWithAntispam(responseRoomId, exportRoomId, retryHistory, question, promptPrefix,
                                 abortFlag, preferredBackend, forcedModel, timeoutSeconds, batchEventId, footer);
                         return;
                     }
@@ -1017,13 +917,13 @@ public class AIService {
      * fall back to the normal full-history query paths.
      */
     public boolean tryPaseoFollowUp(String responseRoomId, String exportRoomId, String startEventId, String endEventId,
-            boolean filtered, ZoneId zoneId, String paseoAgentId, String question,
+            ZoneId zoneId, String paseoAgentId, String question,
             java.util.concurrent.atomic.AtomicBoolean abortFlag) {
         if (paseoClient == null || paseoAgentId == null || paseoAgentId.isBlank()) return false;
         if (abortFlag != null && abortFlag.get()) return true;
         try {
             java.util.Map<String, Object> botContext = buildHistoryContext(exportRoomId, startEventId, endEventId,
-                    filtered, zoneId);
+                    zoneId);
             botContext.put("paseoAgentId", paseoAgentId);
             java.util.Map<String, Object> extra = new java.util.HashMap<>();
             extra.put("ai.matrixrobobot.context", botContext);
@@ -1049,99 +949,6 @@ public class AIService {
                     + paseoAgentId + ": " + (e.getMessage() == null ? e.toString() : e.getMessage()));
             return false;
         }
-    }
-
-    private void performAIQueryWithUserFilter(String responseRoomId, String exportRoomId, RoomHistoryManager.ChatLogsResult history,
-            String question, String promptPrefix, java.util.concurrent.atomic.AtomicBoolean abortFlag,
-            Backend preferredBackend, String forcedModel, int timeoutSeconds, String statusEventId, 
-            String footer) {
-        if (abortFlag != null && abortFlag.get()) return;
-        MatrixClient matrixClient = new MatrixClient(client, mapper, homeserver, accessToken);
-
-        boolean isAsk = Prompts.ASK_PREFIX.equals(promptPrefix);
-        boolean skipSystem = isAsk || Prompts.DEBUGAI_PREFIX.equals(promptPrefix);
-        boolean canTrimAsk = isAsk && isUnboundedAskReply();
-
-        List<String> curLogs = new ArrayList<>(history.logs);
-        String prompt = buildPrompt(question, curLogs, promptPrefix);
-        final String firstEventId = history.firstEventId;
-        List<ProviderAttempt> attempts = buildProviderAttempts(preferredBackend, forcedModel);
-
-        // Lazy error handling: only send status if failures occur
-        String batchEventId = null;
-        StringBuilder accumulatedStatus = new StringBuilder();
-
-        for (int i = 0; i < attempts.size(); i++) {
-            if (abortFlag != null && abortFlag.get()) return;
-
-            ProviderAttempt attempt = attempts.get(i);
-            ProviderConfig provider = attempt.provider;
-            prompt = trimToKnownLimitIfNeeded(curLogs, question, promptPrefix, attempt, prompt, canTrimAsk);
-            
-            String answer;
-            try {
-                if (provider.stream) {
-                    answer = fetchStreamingContent(provider, prompt, attempt.model, skipSystem, isAsk, timeoutSeconds, footer, exportRoomId, firstEventId, abortFlag);
-                } else {
-                    String raw = callNonStreaming(provider, prompt, attempt.model, skipSystem, isAsk, timeoutSeconds);
-                    throwOnHardRefusal(raw, provider.displayName, attempt.model);
-                    answer = appendMessageLink(raw, exportRoomId, firstEventId, provider.displayName, attempt.model);
-                    if (footer != null && !footer.isEmpty()) answer = answer + "\n\n" + footer;
-                }
-                // Single error notice before AI output - no editing
-                if (accumulatedStatus.length() > 0) {
-                    matrixClient.sendNoticeWithEventId(responseRoomId, accumulatedStatus.toString());
-                }
-                matrixClient.sendMarkdownWithEventId(responseRoomId, answer, threadExtraContent.get());
-                return;
-            } catch (Exception e) {
-                String errorMsg = e.getMessage() == null ? e.toString() : e.getMessage();
-                String errorPrefix = (footer != null ? footer + ": " : "");
-                System.out.println(errorPrefix + provider.displayName + " (" + attempt.model + ") failed: " + errorMsg);
-                
-                String failureLine = provider.noticeName + " (" + attempt.model + ") failed: " + errorMsg;
-                String statusUpdate = appendStatusLine(accumulatedStatus.toString(), errorPrefix + failureLine);
-                accumulatedStatus.setLength(0);
-                accumulatedStatus.append(statusUpdate);
-                // Calibrate per model family on any TPM/context error; trim only known-limit attempts.
-                String trimmed = calibrateAndMaybeTrim(prompt, errorMsg, attempt, curLogs, question, promptPrefix, canTrimAsk);
-                if (trimmed != null) prompt = trimmed;
-                
-                // Always allow fallback for OLLAMA_PROXY since it's not 24/7
-                // Otherwise only fallback in AUTO mode and if not the last attempt
-                if ((preferredBackend != Backend.AUTO && provider.backend != Backend.OLLAMA_PROXY) || i == attempts.size() - 1) {
-                    if (i == attempts.size() - 1) {
-                        // All providers failed after user filtering, try with antispam filtering
-                        System.out.println("All providers failed after user filtering, retrying with antispam filtering...");
-                        String retryNotice = accumulatedStatus.toString() + "\nAll providers failed. Applying antispam filtering and retrying...";
-                        batchEventId = matrixClient.sendNoticeWithEventId(responseRoomId, retryNotice);
-                        
-                        // Create filtered history - antispam will be applied by performAIQueryWithAntispam
-                        RoomHistoryManager.ChatLogsResult filteredHistory = new RoomHistoryManager.ChatLogsResult(
-                                new ArrayList<>(curLogs), firstEventId, history.errorMessage, false);
-                        
-                        // Retry with antispam filtering
-                        performAIQueryWithAntispam(responseRoomId, exportRoomId, filteredHistory, question, promptPrefix, 
-                                abortFlag, preferredBackend, forcedModel, timeoutSeconds, batchEventId, footer);
-                        return;
-                    }
-                    
-                    if (batchEventId == null) {
-                        batchEventId = matrixClient.sendNoticeWithEventId(responseRoomId, accumulatedStatus.toString());
-                    } else {
-                        matrixClient.updateNoticeMessage(responseRoomId, batchEventId, accumulatedStatus.toString());
-                    }
-                    RoomHistoryManager.ChatLogsResult trimmedUserFilterHistory = new RoomHistoryManager.ChatLogsResult(
-                            new ArrayList<>(curLogs), firstEventId, history.errorMessage, history.antispamApplied);
-                    handleFinalError(responseRoomId, exportRoomId, trimmedUserFilterHistory, question, promptPrefix, abortFlag,
-                            preferredBackend, forcedModel, timeoutSeconds, batchEventId,
-                            errorPrefix + provider.displayName + " (" + attempt.model + ") failed: " + errorMsg);
-                    return;
-                }
-                // Fallback to next provider - lazy: wait till AI ready, send errors once before output (no editing)
-            }
-        }
-
     }
 
     private void performAIQueryWithAntispam(String responseRoomId, String exportRoomId, RoomHistoryManager.ChatLogsResult history,
@@ -1779,7 +1586,7 @@ public class AIService {
             String startEventId) {
         RoomHistoryManager.EventInfo latestMsg = historyManager.getLatestMessage(exportRoomId);
         java.util.Map<String, Object> botContext = buildHistoryContext(exportRoomId, startEventId,
-                latestMsg.eventId, false, zoneId);
+                latestMsg.eventId, zoneId);
         java.util.Map<String, Object> extra = new java.util.HashMap<>();
         extra.put("ai.matrixrobobot.context", botContext);
         threadExtraContent.set(extra);
@@ -1840,87 +1647,12 @@ public class AIService {
         }
     }
 
-    /**
-     * Quality-filtered variant of queryAIUnread that removes messages from QUALITY_FILTER_USER.
-     */
-    public void queryAIUnreadFiltered(String responseRoomId, String exportRoomId, String sender, ZoneId zoneId,
-            String question, String promptPrefix, java.util.concurrent.atomic.AtomicBoolean abortFlag,
-            String startEventId) {
-        RoomHistoryManager.EventInfo latestMsg = historyManager.getLatestMessage(exportRoomId);
-        java.util.Map<String, Object> botContext = buildHistoryContext(exportRoomId, startEventId,
-                latestMsg.eventId, true, zoneId);
-        java.util.Map<String, Object> extra = new java.util.HashMap<>();
-        extra.put("ai.matrixrobobot.context", botContext);
-        threadExtraContent.set(extra);
-
-        MatrixClient matrixClient = new MatrixClient(client, mapper, homeserver, accessToken);
-        try {
-            String lastReadEventId = startEventId;
-            if (lastReadEventId == null) {
-                RoomHistoryManager.EventInfo lastRead = historyManager.getReadReceipt(exportRoomId, sender);
-                if (lastRead == null) {
-                    matrixClient.sendMarkdown(responseRoomId, "No read receipt found for you in " + exportRoomId + ".");
-                    return;
-                }
-                lastReadEventId = lastRead.eventId;
-            }
-
-            String gatherMsg = "\uD83D\uDCE8 Gathering unread messages (quality filtered)...";
-            String statusEventId = matrixClient.sendNoticeWithEventId(responseRoomId, gatherMsg);
-            long gatherStart = System.currentTimeMillis();
-            java.util.concurrent.atomic.AtomicBoolean gatherTimedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
-            RoomHistoryManager.ProgressCallback progressCallback = (msgCount, estTokens) -> {
-                if (System.currentTimeMillis() - gatherStart > GATHER_TIMEOUT_MS) {
-                    gatherTimedOut.set(true);
-                    if (abortFlag != null) abortFlag.set(true);
-                }
-            };
-
-            RoomHistoryManager.ChatLogsResult result = historyManager.fetchUnreadMessages(exportRoomId,
-                    lastReadEventId, zoneId, shouldCollectImagesForUnreadSummary(promptPrefix), true, abortFlag,
-                    progressCallback);
-
-            long gatherElapsed = System.currentTimeMillis() - gatherStart;
-            if (gatherTimedOut.get() || gatherElapsed > GATHER_TIMEOUT_MS) {
-                String gatheredStr = result != null && result.logs != null ? String.valueOf(result.logs.size()) : "0";
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId,
-                        gatherMsg + " Aborted: gathering took over " + (GATHER_TIMEOUT_MS / 1000) + " seconds (" + gatheredStr + " messages gathered).");
-                return;
-            }
-            if (abortFlag != null && abortFlag.get()) {
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId, "Gathering aborted.");
-                return;
-            }
-
-            // Apply quality filter
-            String rangeStartEventId = firstRangeEventId(result);
-            String rangeStartLabel = firstRangeLabel(result);
-            result = filterHistoryUserMessages(result, QUALITY_FILTER_USER);
-
-            if (!hasHistoryForAIQuery(result)) {
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId,
-                        "No unread messages found for you in " + exportRoomId + " (after quality filtering).");
-                return;
-            }
-
-            updateGatheredNotice(matrixClient, responseRoomId, exportRoomId, statusEventId, result.logs.size(),
-                    rangeStartEventId, rangeStartLabel, null,
-                    formatDualTokenEstimates(String.join("\n", result.logs)));
-
-            performAIQuery(responseRoomId, exportRoomId, result, question, promptPrefix, abortFlag, Backend.AUTO, null, AI_TIMEOUT_SECONDS, statusEventId, null, true);
-
-        } catch (Exception e) {
-            e.printStackTrace();
-            matrixClient.sendMarkdownNotice(responseRoomId, "Error summarizing unread messages: " + e.getMessage());
-        }
-    }
-
     public void queryAsk(String responseRoomId, String exportRoomId, String fromToken, String question, String promptPrefix,
                          java.util.concurrent.atomic.AtomicBoolean abortFlag, String forcedModel, int timeoutSeconds, 
                          Backend preferredBackend, ZoneId zoneId) {
         RoomHistoryManager.EventInfo latestMsg = historyManager.getLatestMessage(exportRoomId);
         java.util.Map<String, Object> botContext = buildHistoryContext(exportRoomId, fromToken,
-                latestMsg.eventId, false, zoneId);
+                latestMsg.eventId, zoneId);
         java.util.Map<String, Object> extra = new java.util.HashMap<>();
         extra.put("ai.matrixrobobot.context", botContext);
         threadExtraContent.set(extra);
@@ -1969,75 +1701,8 @@ public class AIService {
             updateGatheredNotice(matrixClient, responseRoomId, exportRoomId, statusEventId, history, null,
                     formatRequestTokenEstimates(question, history.logs, promptPrefix));
 
-            performAIQuery(responseRoomId, exportRoomId, history, question, promptPrefix, abortFlag, preferredBackend, forcedModel, timeoutSeconds, statusEventId, null, false, false, fromToken, zoneId);
-
-        } catch (Exception e) {
-            e.printStackTrace();
-            matrixClient.sendMarkdownNotice(responseRoomId, "Error querying AI: " + e.getMessage());
-        }
-    }
-
-    /**
-     * Quality-filtered variant of queryAsk that removes messages from QUALITY_FILTER_USER.
-     */
-    public void queryAskFiltered(String responseRoomId, String exportRoomId, String fromToken, String question, String promptPrefix,
-                         java.util.concurrent.atomic.AtomicBoolean abortFlag, String forcedModel, int timeoutSeconds,
-                         Backend preferredBackend, ZoneId zoneId) {
-        RoomHistoryManager.EventInfo latestMsg = historyManager.getLatestMessage(exportRoomId);
-        java.util.Map<String, Object> botContext = buildHistoryContext(exportRoomId, fromToken,
-                latestMsg.eventId, true, zoneId);
-        java.util.Map<String, Object> extra = new java.util.HashMap<>();
-        extra.put("ai.matrixrobobot.context", botContext);
-        threadExtraContent.set(extra);
-
-        MatrixClient matrixClient = new MatrixClient(client, mapper, homeserver, accessToken);
-        try {
-            int targetPromptTokens = gatherBudgetForChain(preferredBackend, forcedModel);
-            long gatherTimeoutMs = gatherTimeoutForBudget(targetPromptTokens);
-            int tokenLimit = gatherTokenLimit(targetPromptTokens, question, promptPrefix);
-
-            String gatherMsg = "\uD83D\uDCE8 Gathering messages (quality filtered, up to ~" + (tokenLimit >= 1000 ? String.format("%.1fk", tokenLimit / 1000.0) : tokenLimit) + " tokens)...";
-            String statusEventId = matrixClient.sendNoticeWithEventId(responseRoomId, gatherMsg);
-            long gatherStart = System.currentTimeMillis();
-            java.util.concurrent.atomic.AtomicBoolean gatherTimedOut = new java.util.concurrent.atomic.AtomicBoolean(false);
-            RoomHistoryManager.ProgressCallback progressCallback = (msgCount, estTokens) -> {
-                if (System.currentTimeMillis() - gatherStart > gatherTimeoutMs) {
-                    gatherTimedOut.set(true);
-                    if (abortFlag != null) abortFlag.set(true);
-                }
-            };
-
-            RoomHistoryManager.ChatLogsResult history = historyManager.fetchRoomHistoryUntilLimitForModels(exportRoomId,
-                    fromToken, tokenLimit, true, zoneId, true, abortFlag, progressCallback, estimateModelsForGather());
-
-            long gatherElapsed = System.currentTimeMillis() - gatherStart;
-            if (gatherTimedOut.get() || gatherElapsed > gatherTimeoutMs) {
-                String gatheredStr = history != null && history.logs != null ? String.valueOf(history.logs.size()) : "0";
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId,
-                        gatherMsg + " Aborted: gathering took over " + (gatherTimeoutMs / 1000) + " seconds (" + gatheredStr + " messages gathered).");
-                return;
-            }
-            if (abortFlag != null && abortFlag.get()) {
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId, "Gathering aborted.");
-                return;
-            }
-
-            // Apply quality filter
-            String rangeStartEventId = firstRangeEventId(history);
-            String rangeStartLabel = firstRangeLabel(history);
-            history = filterHistoryUserMessages(history, QUALITY_FILTER_USER);
-
-            if (!hasHistoryForAIQuery(history)) {
-                matrixClient.updateNoticeMessage(responseRoomId, statusEventId,
-                        "No chat logs found in " + exportRoomId + " (after quality filtering).");
-                return;
-            }
-
-            updateGatheredNotice(matrixClient, responseRoomId, exportRoomId, statusEventId, history.logs.size(),
-                    rangeStartEventId, rangeStartLabel, null,
-                    formatRequestTokenEstimates(question, history.logs, promptPrefix));
-
-            performAIQuery(responseRoomId, exportRoomId, history, question, promptPrefix, abortFlag, preferredBackend, forcedModel, timeoutSeconds, statusEventId, null, true, false, fromToken, zoneId);
+            performAIQuery(responseRoomId, exportRoomId, history, question, promptPrefix, abortFlag,
+                    preferredBackend, forcedModel, timeoutSeconds, statusEventId, null, fromToken, zoneId);
 
         } catch (Exception e) {
             e.printStackTrace();
@@ -2763,24 +2428,6 @@ public class AIService {
         return out.toString();
     }
 
-    private static List<String> filterUserMessages(List<String> logs, String userId) {
-        if (logs == null || logs.isEmpty()) {
-            return logs;
-        }
-        List<String> filtered = new ArrayList<>();
-        for (String log : logs) {
-            if (!log.contains("<" + userId + ">")) {
-                filtered.add(log);
-            }
-        }
-        return filtered;
-    }
-
-    static RoomHistoryManager.ChatLogsResult filterHistoryUserMessages(
-            RoomHistoryManager.ChatLogsResult history, String userId) {
-        return filterHistoryByUser(history, userId, false);
-    }
-
     private static RoomHistoryManager.ChatLogsResult filterHistoryOnlyUserMessages(
             RoomHistoryManager.ChatLogsResult history, String userId) {
         return filterHistoryByUser(history, userId, true);
@@ -2903,7 +2550,8 @@ public class AIService {
                     rangeStartEventId, rangeStartLabel, displayName,
                     formatRequestTokenEstimates(question, history.logs, Prompts.ASK_PREFIX));
 
-            performAIQuery(responseRoomId, exportRoomId, history, question, Prompts.ASK_PREFIX, abortFlag, Backend.AUTO, null, AI_TIMEOUT_SECONDS, statusEventId, null, false, false, null, zoneId);
+            performAIQuery(responseRoomId, exportRoomId, history, question, Prompts.ASK_PREFIX, abortFlag,
+                    Backend.AUTO, null, AI_TIMEOUT_SECONDS, statusEventId, null, null, zoneId);
 
         } catch (Exception e) {
             e.printStackTrace();

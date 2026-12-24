@@ -62,12 +62,11 @@ class AIServiceTest {
                 + " (~100 gpt / ~110 qwen tokens). Now querying AI provider...", standard);
         assertFalse(standard.contains("Gathering"));
 
-        // Filtered queries keep the pre-filter range start even when filtering drops the first message.
-        String postFilterNotice = AIService.formatGatheredNotice(
-                1, "!room:example.org", "$filteredFirst", "2026-12-14 03:50", "alice",
+        String userQueryNotice = AIService.formatGatheredNotice(
+                1, "!room:example.org", "$userFirst", "2026-12-14 03:50", "alice",
                 "~50 gpt / ~55 qwen tokens");
-        assertEquals("\uD83D\uDCE8 Gathered 1 messages from alice after [2026-12-14 03:50](https://matrix.to/#/!room:example.org/$filteredFirst)"
-                + " (~50 gpt / ~55 qwen tokens). Now querying AI provider...", postFilterNotice);
+        assertEquals("\uD83D\uDCE8 Gathered 1 messages from alice after [2026-12-14 03:50](https://matrix.to/#/!room:example.org/$userFirst)"
+                + " (~50 gpt / ~55 qwen tokens). Now querying AI provider...", userQueryNotice);
 
         assertEquals("\uD83D\uDCE8 Gathered 1 messages after [message](https://matrix.to/#/!room:example.org/$only)"
                 + " (~10 gpt / ~10 qwen tokens). Now querying AI provider...",
@@ -95,7 +94,7 @@ class AIServiceTest {
                 + "\"content\":{\"msgtype\":\"m.text\",\"body\":\"first\"}}"
                 + "]}";
 
-        List<JsonNode> sentEvents = runQueryWithMockMatrix(chunk, false, new ArrayList<>());
+        List<JsonNode> sentEvents = runQueryWithMockMatrix(chunk, new ArrayList<>());
 
         assertEquals(3, sentEvents.size());
         assertTrue(sentEvents.get(0).path("body").asText().startsWith("\uD83D\uDCE8 Gathering "));
@@ -121,38 +120,8 @@ class AIServiceTest {
         assertFalse(aiResponse.path("body").asText().contains("https://matrix.to/#/"));
     }
 
-    @Test
-    void queryAIFilteredLinksFirstFetchedEventEvenWhenFilteredOut() throws Exception {
-        long nowMs = System.currentTimeMillis();
-        long ts1 = nowMs - 300_000L;
-        long ts2 = nowMs - 60_000L;
-        String expectedTs1 = java.time.Instant.ofEpochMilli(ts1).atZone(ZoneId.of("UTC"))
-                .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd H:mm"));
-        String chunk = "{\"chunk\":["
-                + "{\"type\":\"m.room.message\",\"origin_server_ts\":" + ts2
-                + ",\"sender\":\"@kept:example.org\",\"event_id\":\"$kept1\","
-                + "\"content\":{\"msgtype\":\"m.text\",\"body\":\"kept message\"}},"
-                + "{\"type\":\"m.room.message\",\"origin_server_ts\":" + ts1
-                + ",\"sender\":\"" + AIService.QUALITY_FILTER_USER + "\",\"event_id\":\"$spam1\","
-                + "\"content\":{\"msgtype\":\"m.text\",\"body\":\"filtered first message\"}}"
-                + "]}";
-        List<String> aiLogs = new ArrayList<>();
-
-        List<JsonNode> sentEvents = runQueryWithMockMatrix(chunk, true, aiLogs);
-
-        assertEquals(1, aiLogs.size());
-        assertTrue(aiLogs.get(0).contains("kept message"));
-        assertEquals(3, sentEvents.size());
-        String editedBody = sentEvents.get(1).path("m.new_content").path("body").asText();
-        assertFalse(editedBody.contains("Gathering"));
-        assertTrue(editedBody.startsWith(
-                "\uD83D\uDCE8 Gathered 1 messages after [" + expectedTs1
-                        + "](https://matrix.to/#/!export:example.org/$spam1)"),
-                editedBody);
-    }
-
-    private static List<JsonNode> runQueryWithMockMatrix(String messagesChunkJson, boolean filtered,
-            List<String> capturedLogs) throws Exception {
+    private static List<JsonNode> runQueryWithMockMatrix(String messagesChunkJson, List<String> capturedLogs)
+            throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         List<JsonNode> sentEvents = new ArrayList<>();
 
@@ -195,7 +164,6 @@ class AIServiceTest {
                         RoomHistoryManager.ChatLogsResult history, String question, String promptPrefix,
                         java.util.concurrent.atomic.AtomicBoolean abortFlag, Backend preferredBackend,
                         String forcedModel, int timeoutSeconds, String statusEventId, String footer,
-                        boolean skipUserFilterRetry, boolean calibrationRetryDone,
                         String gatherFromToken, ZoneId gatherZoneId) {
                     capturedLogs.addAll(history.logs);
                     String answer = appendMessageLink("Summary text.", exportRoomId, history.firstEventId,
@@ -205,13 +173,8 @@ class AIServiceTest {
                 }
             };
 
-            if (filtered) {
-                service.queryAIFiltered("!resp:example.org", "!export:example.org", 1, null, null, null, null,
-                        false, ZoneId.of("UTC"), 10, AIService.Prompts.SUMMARY_PREFIX, null, AIService.Backend.AUTO);
-            } else {
-                service.queryAI("!resp:example.org", "!export:example.org", 1, null, null, null, null, false,
-                        ZoneId.of("UTC"), 10, AIService.Prompts.SUMMARY_PREFIX, null, AIService.Backend.AUTO);
-            }
+            service.queryAI("!resp:example.org", "!export:example.org", 1, null, null, null, null, false,
+                    ZoneId.of("UTC"), 10, AIService.Prompts.SUMMARY_PREFIX, null, AIService.Backend.AUTO);
             return sentEvents;
         } finally {
             AIService.threadExtraContent.remove();
@@ -260,7 +223,7 @@ class AIServiceTest {
 
     @Test
     void attachPaseoAgentIdAddsToExistingHistoryContext() {
-        java.util.Map<String, Object> ctx = AIService.buildHistoryContext("!room:x", "$a", "$b", false, null);
+        java.util.Map<String, Object> ctx = AIService.buildHistoryContext("!room:x", "$a", "$b", null);
         java.util.Map<String, Object> extra = new HashMap<>();
         extra.put("ai.matrixrobobot.context", ctx);
 
@@ -290,7 +253,7 @@ class AIServiceTest {
 
     @Test
     void attachPaseoAgentIdIgnoresBlankAgentId() {
-        java.util.Map<String, Object> ctx = AIService.buildHistoryContext("!room:x", "$a", "$b", false, null);
+        java.util.Map<String, Object> ctx = AIService.buildHistoryContext("!room:x", "$a", "$b", null);
         java.util.Map<String, Object> extra = new HashMap<>();
         extra.put("ai.matrixrobobot.context", ctx);
 
@@ -488,22 +451,6 @@ class AIServiceTest {
     }
 
     @Test
-    void qualityFilteringDropsImagesFromFilteredMessages() {
-        RoomHistoryManager.ChatLogsResult history = new RoomHistoryManager.ChatLogsResult(
-                List.of("[date] <@filtered:example.org> image", "[date] <@kept:example.org> text"),
-                "$excluded", null,
-                List.of("mxc://server/excluded", "mxc://server/kept"), List.of("a.png", "b.png"),
-                List.of("$excluded", "$kept"), List.of("$excluded", "$kept"));
-
-        RoomHistoryManager.ChatLogsResult filtered =
-                AIService.filterHistoryUserMessages(history, "@filtered:example.org");
-
-        assertEquals(List.of("$kept"), filtered.eventIds);
-        assertEquals(List.of("mxc://server/kept"), filtered.imageUrls);
-        assertEquals(List.of("$kept"), filtered.imageEventIds);
-    }
-
-    @Test
     void configIgnoresRemovedVisionSettings() throws Exception {
         MatrixRobobot.Config config = new ObjectMapper().readValue(
                 "{\"imageCaptionBackend\":\"OLLAMA\",\"imageCaptionModel\":\"unused\"}",
@@ -578,7 +525,7 @@ class AIServiceTest {
         for (String[] modelAndExpected : new String[][]{
                 {"beam", "800000"},
                 {"minimax-m3", "1000000"},
-                {"nemotron-3-ultra", "256000"},
+                {"nemotron-3.5-super", "256000"},
                 {"gpt-oss:120b", "128000"},
                 {"gemma4:31b", "256000"}}) {
             AIService ollama = new AIService(HttpClient.newHttpClient(), new ObjectMapper(), "https://x", "t",
