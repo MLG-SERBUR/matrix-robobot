@@ -578,7 +578,7 @@ public class CommandDispatcher {
             String filterSender = userMatcher.group(1);
             remaining = remaining.substring(0, userMatcher.start()) + remaining.substring(userMatcher.end());
             remaining = remaining.trim().replaceAll("\\s{2,}", " ");
-            filterSenders = resolveSearchSenders(roomId, filterSender);
+            filterSenders = resolveSearchSenders(searchRoomId, filterSender);
             if (filterSenders.isEmpty()) {
                 matrixClient.sendNotice(responseRoomId,
                         "No matching room member(s) found for user parameter: " + filterSender);
@@ -624,7 +624,9 @@ public class CommandDispatcher {
         }
     }
 
-    private java.util.List<String> resolveSearchSenders(String roomId, String userParameter) {
+    // Bare localparts resolve against the searched (export) room's members,
+    // not the room the command was issued from. Full MXIDs pass through.
+    private java.util.List<String> resolveSearchSenders(String searchedRoomId, String userParameter) {
         if (userParameter == null || userParameter.isBlank()) {
             return List.of();
         }
@@ -635,7 +637,7 @@ public class CommandDispatcher {
         }
 
         String localpart = normalized.substring(1);
-        java.util.List<String> memberIds = matrixClient.getRoomMemberIds(roomId);
+        java.util.List<String> memberIds = matrixClient.getRoomMemberIds(searchedRoomId);
         java.util.List<String> matches = new ArrayList<>();
         for (String memberId : memberIds) {
             if (memberId == null || !memberId.startsWith("@") || memberId.indexOf(':', 1) < 0) {
@@ -718,7 +720,7 @@ public class CommandDispatcher {
 
         final java.util.List<String> filterSenders;
         if (parsed.filterSenders != null && !parsed.filterSenders.isEmpty()) {
-            java.util.List<String> resolved = resolveSearchSenders(roomId, parsed.filterSenders.get(0));
+            java.util.List<String> resolved = resolveSearchSenders(exportRoomId, parsed.filterSenders.get(0));
             if (resolved.isEmpty()) {
                 matrixClient.sendNotice(responseRoomId,
                         "No matching room member(s) found for user parameter: " + parsed.filterSenders.get(0));
