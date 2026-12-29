@@ -85,7 +85,7 @@
   ],
   "scheduledDms": [
     {
-      "name": "linux vrc reminder (Sat)",
+      "name": "linux vrc reminder (saturday)",
       "userId": "@buynbadrah1:is.a.kittey.cat:3",
       "message": "linux vrc",
       "dayOfWeek": "SATURDAY",
@@ -94,8 +94,26 @@
       "timezone": "Asia/Singapore"
     },
     {
-      "name": "linux vrc reminder (Sun)",
+      "name": "linux vrc reminder (sunday)",
       "userId": "@buynbadrah1:is.a.kittey.cat:3",
+      "message": "linux vrc",
+      "dayOfWeek": "SUNDAY",
+      "hour": 22,
+      "minute": 0,
+      "timezone": "Asia/Singapore"
+    },
+    {
+      "name": "linux vrc reminder (saturday)",
+      "userId": "@buynbadrah:is.a.kittey.cat:3",
+      "message": "linux vrc",
+      "dayOfWeek": "SATURDAY",
+      "hour": 22,
+      "minute": 0,
+      "timezone": "Asia/Singapore"
+    },
+    {
+      "name": "linux vrc reminder (sunday)",
+      "userId": "@buynbadrah:is.a.kittey.cat:3",
       "message": "linux vrc",
       "dayOfWeek": "SUNDAY",
       "hour": 22,
