@@ -1617,7 +1617,7 @@ public class RoomHistoryManager {
      * to carry the date prefix.
      */
     private static double rawLogLineTokens(String line, String model) {
-        return TokenCalibrationManager.countTokens(line + "\n", TokenCalibrationManager.weightsFor(model))
+        return TokenCalibrationManager.estimateRawDouble(line + "\n", model)
                 * TokenCalibrationManager.getInstance().getFactor(model);
     }
 
@@ -1779,7 +1779,8 @@ public class RoomHistoryManager {
             Collections.reverse(rawLines);
             ReplyFormattedLogs formatted = formatReplyLogs(rawLines, null, roomId, zoneId,
                     aiFriendlyTimestamps, abortFlag);
-            return new ChatLogsResult(formatted.logs, firstEventId, null, extractEventIds(rawLines));
+            return trimFormattedLogsToTokenLimit(rawLines, formatted.logs, zoneId,
+                    aiFriendlyTimestamps, models, tokenLimit);
         }
 
         Collections.reverse(logs);
@@ -1792,6 +1793,44 @@ public class RoomHistoryManager {
             best = Math.max(best, (int) Math.ceil(total));
         }
         return best;
+    }
+
+    private ChatLogsResult trimFormattedLogsToTokenLimit(List<RawLogLine> rawLines, List<String> formattedLogs,
+            ZoneId zoneId, boolean aiFriendlyTimestamps, List<String> models, int tokenLimit) {
+        int n = formattedLogs.size();
+        if (n == 0 || tokenLimit <= 0) {
+            return new ChatLogsResult(formattedLogs, rawLines.isEmpty() ? null : rawLines.get(0).eventId,
+                    null, extractEventIds(rawLines));
+        }
+
+        List<String> keptLogs = new ArrayList<>(formattedLogs);
+        double[] totals = new double[models.size()];
+        for (String line : keptLogs) {
+            for (int i = 0; i < models.size(); i++) totals[i] += rawLogLineTokens(line, models.get(i));
+        }
+
+        int start = 0;
+        while (true) {
+            if (start > 0 && aiFriendlyTimestamps
+                    && keptLogs.get(start).matches("^\\[\\d{1,2}:\\d{2}\\].*")) {
+                String line = keptLogs.get(start);
+                String date = Instant.ofEpochMilli(rawLines.get(start).timestamp)
+                        .atZone(normalizeZoneId(zoneId)).format(AI_DATE_FORMATTER);
+                String datedLine = "[" + date + " " + line.substring(1);
+                for (int i = 0; i < models.size(); i++) {
+                    totals[i] += rawLogLineTokens(datedLine, models.get(i))
+                            - rawLogLineTokens(line, models.get(i));
+                }
+                keptLogs.set(start, datedLine);
+            }
+            if (maximumRoundedTotal(totals) <= tokenLimit || start >= n - 1) break;
+            String dropped = keptLogs.get(start++);
+            for (int i = 0; i < models.size(); i++) totals[i] -= rawLogLineTokens(dropped, models.get(i));
+        }
+
+        List<RawLogLine> keptRaw = rawLines.subList(start, n);
+        return new ChatLogsResult(new ArrayList<>(keptLogs.subList(start, n)), keptRaw.get(0).eventId,
+                null, extractEventIds(keptRaw));
     }
 
     /**

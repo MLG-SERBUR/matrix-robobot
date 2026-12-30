@@ -67,7 +67,7 @@ class TokenCalibrationFamilyTest {
     }
 
     @Test
-    void rawEstimatePricesCharacterClassesNotRawLength() {
+    void rawEstimatePricesTextStructure() {
         String gpt = "openai/gpt-oss-120b";
         String qwen = "qwen/qwen3.8-27b";
         assertEquals(0, TokenCalibrationManager.estimateRaw(""));
@@ -82,7 +82,7 @@ class TokenCalibrationFamilyTest {
                 > TokenCalibrationManager.estimateRaw(prose, gpt),
                 "digits must cost more than prose letters");
 
-        // Whitespace is nearly free (0.010 tok/char vs 0.216 for latin).
+        // Whitespace adds no raw score; non-empty estimates still have a one-token minimum.
         assertEquals(1, TokenCalibrationManager.estimateRaw("     ", gpt));
         assertTrue(TokenCalibrationManager.estimateRaw(prose, gpt) > 2);
 
@@ -94,12 +94,12 @@ class TokenCalibrationFamilyTest {
         assertTrue(TokenCalibrationManager.estimateRaw("今天天气不错", gpt)
                 > TokenCalibrationManager.estimateRaw("abcdefghij", gpt) / 2);
 
-        // qwen charges ~1 token per digit vs gpt ~0.84, so identical text costs more.
+        // qwen charges one token per digit; gpt groups digits in threes.
         assertTrue(TokenCalibrationManager.estimateRaw(digits, qwen)
                 > TokenCalibrationManager.estimateRaw(digits, gpt));
 
         // Log-line furniture (the dominant class in gathered history).
-        assertEquals(12, TokenCalibrationManager.estimateRaw("[12:34:56] <@u:x> ", gpt));
+        assertEquals(13, TokenCalibrationManager.estimateRaw("[12:34:56] <@u:x> ", gpt));
     }
 
     @Test

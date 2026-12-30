@@ -227,7 +227,7 @@ public class AIService {
     public static final int GROQ_QWEN_MAX_TOKENS = 1000;
     /** Headroom kept when trimming to a limit, so the retry fits under TPM/context. */
     public static final double TRIM_HEADROOM_RATIO = 0.85;
-    private static final double GATHER_HEADROOM_RATIO = 0.95;
+    private static final double GATHER_HEADROOM_RATIO = 0.85;
     private static final int CHAT_FORMAT_OVERHEAD = 20;
 
     public static int groqIptmLimitForModel(String model) {
@@ -764,7 +764,8 @@ public class AIService {
         int est = RoomHistoryManager.estimateTokens(currentPrompt, attempt.model);
         if (est >= (int) (knownLimit * TRIM_HEADROOM_RATIO)) return currentPrompt;
         int baseTokens = estimateTokensConservativeForAsk(buildPrompt(question, new ArrayList<>(), promptPrefix)) + 20;
-        int tokenLimit = Math.max(1000, knownLimit - baseTokens);
+        int safeBudget = (int) Math.floor(knownLimit * TRIM_HEADROOM_RATIO);
+        int tokenLimit = Math.max(1000, safeBudget - baseTokens);
         RoomHistoryManager.ChatLogsResult expanded = historyManager.fetchRoomHistoryUntilLimit(
                 exportRoomId, fromToken, tokenLimit, true, zoneId, true, abortFlag, null, attempt.model);
         if (expanded == null || expanded.logs == null || expanded.logs.size() <= curLogs.size()) return currentPrompt;
@@ -839,9 +840,12 @@ public class AIService {
             ProviderAttempt attempt = attempts.get(i);
             ProviderConfig provider = attempt.provider;
             // Unbounded !ask: fit the window to the model currently used.
+            int sizeBeforeTrim = curLogs.size();
             prompt = trimToKnownLimitIfNeeded(curLogs, question, promptPrefix, attempt, prompt, canTrimAsk);
-            prompt = expandToKnownLimitIfNeeded(exportRoomId, gatherFromToken, curLogs, question,
-                    promptPrefix, gatherZoneId, attempt, prompt, canTrimAsk, abortFlag);
+            if (curLogs.size() == sizeBeforeTrim) {
+                prompt = expandToKnownLimitIfNeeded(exportRoomId, gatherFromToken, curLogs, question,
+                        promptPrefix, gatherZoneId, attempt, prompt, canTrimAsk, abortFlag);
+            }
             
             String answer;
             try {

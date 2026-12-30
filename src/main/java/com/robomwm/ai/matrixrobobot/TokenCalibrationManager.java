@@ -12,8 +12,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Heuristic estimator + self-calibrating factor persisted to disk.
- * Raw estimate is a character-class weighted sum (see WEIGHTS_GPT/QWEN), then
+ * Structural token estimator + self-calibrating factor persisted to disk.
+ * Raw estimate scans text structure, then
  * retries with less on 403 context length.
  * EMA update: factor = factor*(1-ALPHA) + ratio*ALPHA where ratio compares reported
  * input tokens (minus chat framing) with the raw estimate of all textual messages.
@@ -27,7 +27,7 @@ public class TokenCalibrationManager {
     private static final Path HISTORY_FILE = Paths.get("token_calibration_history.jsonl");
     private static final double DEFAULT_FACTOR = 1.0;
     private static final double ALPHA = 0.3;
-    private static final double MIN_FACTOR = 1.0;
+    private static final double MIN_FACTOR = 0.75;
     private static final double MAX_FACTOR = 3.0;
 
     public static final String FAMILY_QWEN = "qwen";
@@ -39,18 +39,7 @@ public class TokenCalibrationManager {
     private static final Pattern GROQ_REQUESTED_PATTERN = Pattern.compile("Requested\\s+(\\d+)");
     private static final Pattern GROQ_LIMIT_PATTERN = Pattern.compile("Limit\\s+(\\d+)");
 
-    // Raw estimator: weighted character-class count, one weight per class
-    // (tokens per char). A single chars-per-token constant cannot work here
-    // because prompt text is a mix of very differently-priced classes: log-line
-    // furniture (timestamps, brackets, MXIDs) costs ~1.5 tokens/char while prose
-    // costs ~0.22, and whitespace is nearly free. Measured against the real
-    // tokenizers this estimator targets -- o200k_harmony for gpt-oss, Qwen3 BPE
-    // for qwen -- and validated leave-one-document-out: mean error 11.6% (gpt)
-    // and 11.5% (qwen) versus 27.1%/23.7% for a flat /2.75 base.
-    //
-    // Class order: latin, digit, cjk, emoji, punct, space, other-utf8.
-    // Weights are rounded to 3 decimals; re-fit from token_calibration_history.jsonl
-    // classCounts before trusting them for a materially different corpus.
+    // Legacy character-class weights remain for countTokens callers and history comparisons.
     private static final double[] WEIGHTS_GPT =  {0.216, 0.843, 0.713, 1.500, 0.696, 0.010, 0.332};
     private static final double[] WEIGHTS_QWEN = {0.222, 1.328, 0.617, 1.000, 0.668, 0.021, 0.407};
     private static final double[] WEIGHTS_DEFAULT = {0.219, 1.086, 0.665, 1.250, 0.682, 0.016, 0.370};
@@ -181,18 +170,13 @@ public class TokenCalibrationManager {
         return WEIGHTS_DEFAULT;
     }
 
-    /**
-     * Representative chars/token for a model: implied by running the weighted
-     * estimator over a fixed probe string. Kept for calibration history and
-     * logging so the recorded rawBase stays comparable across estimator changes.
-     */
+    /** Representative chars/token from a fixed probe string for calibration history. */
     public static double baseCharsPerToken(String model) {
-        double[] w = weightsFor(model);
         int chars = 0;
         double tokens = 0;
         for (String probe : BASE_PROBES) {
             chars += probe.length();
-            tokens += countTokens(probe, w);
+            tokens += estimateRawDouble(probe, model);
         }
         return tokens > 0 ? chars / tokens : 1.0;
     }
@@ -262,15 +246,77 @@ public class TokenCalibrationManager {
         return total;
     }
 
-    /** Heuristic raw estimate without calibration: weighted character classes. */
+    /** Heuristic raw estimate without calibration. */
     public static int estimateRaw(String text) {
         return estimateRaw(text, (String) null);
     }
 
-    /** Per-family raw estimate; family weights keep history ratios comparable. */
+    /** Per-family structural estimate. */
     public static int estimateRaw(String text, String model) {
         if (text == null || text.isEmpty()) return 0;
-        return Math.max(1, (int) Math.ceil(countTokens(text, weightsFor(model))));
+        return Math.max(1, (int) Math.ceil(estimateRawDouble(text, model)));
+    }
+
+    /** Single-pass BPE approximation. Newlines reset context for exact line-wise accumulation. */
+    static double estimateRawDouble(String text, String model) {
+        if (text == null || text.isEmpty()) return 0.0;
+        boolean isGpt = FAMILY_GPT.equals(familyForModel(model));
+        int digitChunk = isGpt ? 3 : 1;
+        double emojiCost = isGpt ? 2.0 : 1.0;
+        double total = 0.0;
+        int prevKind = 0; // 0=start/newline, 1=space, 2=word, 3=digit, 4=punct, 5=other
+        for (int i = 0; i < text.length();) {
+            char c = text.charAt(i);
+            if (c == ' ' || c == '\t') {
+                prevKind = 1;
+                i++;
+            } else if (c == '\n' || c == '\r') {
+                total += 0.5;
+                prevKind = 0;
+                i++;
+            } else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+                int j = i + 1;
+                int uppers = c <= 'Z' ? 1 : 0;
+                while (j < text.length()) {
+                    char next = text.charAt(j);
+                    if (next >= 'A' && next <= 'Z') uppers++;
+                    else if (!((next >= 'a' && next <= 'z') || next == '\'')) break;
+                    j++;
+                }
+                int run = j - i;
+                total += prevKind <= 1
+                        ? (run <= 6 ? 1.0 : 1.0 + (run - 6) * 0.25)
+                        : (run <= 3 ? 1.0 : 1.0 + (run - 3) * 0.38);
+                if (uppers > 1 && uppers < run) total += 0.5;
+                else if (uppers == run && run > 3) total += (run - 3) * 0.15;
+                prevKind = 2;
+                i = j;
+            } else if (c >= '0' && c <= '9') {
+                int j = i + 1;
+                while (j < text.length() && text.charAt(j) >= '0' && text.charAt(j) <= '9') j++;
+                int run = j - i;
+                total += (run + digitChunk - 1) / digitChunk;
+                prevKind = 3;
+                i = j;
+            } else if (c < 0x80) {
+                int j = i + 1;
+                while (j < text.length() && text.charAt(j) == c) j++;
+                int run = j - i;
+                total += run == 1 ? (prevKind == 1 ? 0.85 : 0.95) : 1.0 + (run - 1) * 0.35;
+                prevKind = 4;
+                i = j;
+            } else if (Character.isHighSurrogate(c) && i + 1 < text.length()
+                    && Character.isLowSurrogate(text.charAt(i + 1))) {
+                total += emojiCost;
+                prevKind = 5;
+                i += 2;
+            } else {
+                total += isCjk(c) ? 0.75 : 1.0;
+                prevKind = 5;
+                i++;
+            }
+        }
+        return total;
     }
 
     /** Calibrated estimate used by RoomHistoryManager (default family, backward compat). */
@@ -432,8 +478,6 @@ public class TokenCalibrationManager {
         int actualContentTokens = Math.max(0, actual - framingTokens);
         double ratio = (double) actualContentTokens / estimatedRaw;
         double rawRatio = ratio;
-        // ratio <1 means we overestimated, don't reduce below MIN_FACTOR
-        if (ratio < 1.0) ratio = 1.0;
         if (ratio > 3.0) ratio = 3.0; // clamp outlier
         double factor = old * (1 - ALPHA) + ratio * ALPHA;
         factor = clamp(factor);
