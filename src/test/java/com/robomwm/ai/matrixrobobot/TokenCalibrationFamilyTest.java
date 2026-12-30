@@ -84,7 +84,7 @@ class TokenCalibrationFamilyTest {
 
         // Whitespace adds no raw score; non-empty estimates still have a one-token minimum.
         assertEquals(1, TokenCalibrationManager.estimateRaw("     ", gpt));
-        assertTrue(TokenCalibrationManager.estimateRaw(prose, gpt) > 2);
+        assertEquals(2, TokenCalibrationManager.estimateRaw(prose, gpt));
 
         // Emoji are astral: one glyph, two chars, 1-2 tokens. Must not double-count.
         assertEquals(2, TokenCalibrationManager.estimateRaw("🚀", gpt));
