@@ -117,12 +117,13 @@ public class CommandDispatcher {
                 String[] subParts = remaining.split("\\s+", 2);
                 String possibleLimit = subParts.length > 0 ? subParts[0] : "";
 
-                if (possibleLimit.matches("[+-]?\\d+(h)?")) {
+                if (possibleLimit.matches("[+-]?\\d+([hd])?")) {
                     if (possibleLimit.startsWith("+")) forward = true;
                     String cleanLimit = possibleLimit.replace("+", "").replace("-", "");
                     
-                    if (cleanLimit.endsWith("h")) {
-                        hours = Integer.parseInt(cleanLimit.replace("h", ""));
+                    if (cleanLimit.endsWith("h") || cleanLimit.endsWith("d")) {
+                        int duration = Integer.parseInt(cleanLimit.replaceAll("[hd]$", ""));
+                        hours = cleanLimit.endsWith("d") ? Math.multiplyExact(duration, 24) : duration;
                     } else {
                         maxMessages = Integer.parseInt(cleanLimit);
                     }
@@ -133,13 +134,14 @@ public class CommandDispatcher {
                     remaining = remaining.trim();
                 }
             }
-        } else if (firstArg.matches("[+-]?\\d+(h)?")) {
+        } else if (firstArg.matches("[+-]?\\d+([hd])?")) {
             // Count/Duration mode
             if (firstArg.startsWith("+")) forward = true;
             String cleanArg = firstArg.replace("+", "").replace("-", "");
 
-            if (cleanArg.endsWith("h")) {
-                hours = Integer.parseInt(cleanArg.replace("h", ""));
+            if (cleanArg.endsWith("h") || cleanArg.endsWith("d")) {
+                int duration = Integer.parseInt(cleanArg.replaceAll("[hd]$", ""));
+                hours = cleanArg.endsWith("d") ? Math.multiplyExact(duration, 24) : duration;
             } else {
                 maxMessages = Integer.parseInt(cleanArg);
             }
@@ -267,7 +269,7 @@ public class CommandDispatcher {
 
         // If no count or hours specified and no link, show usage
         if (hours == -1 && maxMessages == -1 && startEventId == null) {
-            matrixClient.sendMarkdown(responseRoomId, "Please specify a count, duration, or link. Usage: `!export <count>`, `!export <duration>h`, or `!export <link> [+|-<count>]`");
+            matrixClient.sendMarkdown(responseRoomId, "Please specify a count, duration, or link. Usage: `!export <count>`, `!export <duration>h|d`, or `!export <link> [+|-<count>]`");
             return;
         }
 
@@ -1000,10 +1002,10 @@ public class CommandDispatcher {
             case 2:
                 helpText = "**AI Commands (Page 2/3)**\n" +
                         "* `!ask [question]` - Query AI backend with up to 12k tokens of history (no timestamps)\n" +
-                        "* `!summary <link or count or duration> [question]` - Condensed summary (No chunking)\n" +
-                        "* `!overview <link or count or duration> [question]` - Detailed overview (No chunking)\n" +
-                        "* `!tldr <link or count or duration> [question]` - Very concise summary in bullet points, reading time under 15s. May append [question] for focused output.\n" +
-                        "* `!debugai <link or count or duration> [question]` - Query AI backend with a custom prompt via question or chat logs\n" +
+                        "* `!summary <link or count or duration> [question]` - Condensed summary (No chunking; duration accepts `h` or `d` suffixes)\n" +
+                        "* `!overview <link or count or duration> [question]` - Detailed overview (No chunking; duration accepts `h` or `d` suffixes)\n" +
+                        "* `!tldr <link or count or duration> [question]` - Very concise summary in bullet points, reading time under 15s. May append [question] for focused output. Duration accepts `h` or `d` suffixes.\n" +
+                        "* `!debugai <link or count or duration> [question]` - Query AI backend with a custom prompt via question or chat logs (duration accepts `h` or `d` suffixes)\n" +
                         "**User-specific**:\n" +
                         "* `!userask <@user or username> [question]` - Query AI using ONLY messages from a specific user\n\n" +
                         "Use `!help 1` for search commands, `!help 3` for other commands";
@@ -1016,7 +1018,7 @@ public class CommandDispatcher {
                         "* `!testcommand` - Test if the bot is responding\n" +
                         "* `!timezone <TZ or Time>` - Set your preferred timezone\n" +
                         "* `!export <count>` - Export last N messages (e.g., `!export 100`)\n" +
-                        "* `!export <duration>h` - Export chat history by hours (e.g., `!export 24h`)\n" +
+                        "* `!export <duration>h|d` - Export chat history by hours or days (e.g., `!export 24h`, `!export 25d`)\n" +
                         "* `!export <link> [+|-<count>]` - Export from message link with optional +/- count (e.g., `!export https://matrix.to/#/.../$eventId +50`)\n" +
                         "* `!ttsexport <count>` - Export messages with TTS-friendly formatting\n" +
                         "* `!ttsexport <duration>h` - Export messages from last specified hours with TTS-friendly formatting\n" +

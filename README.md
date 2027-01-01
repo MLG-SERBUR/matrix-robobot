@@ -62,8 +62,8 @@ All commands must be sent in the **command room** specified in your config:
 - `!testcommand` — Bot replies `Hello, world!` in the **command room**
 - `!export <N>` — Export the last N messages from the **export room** and post the file info in the **command room**
   - Example: `!export 100` will write a file like `!exportRoom-...-last100msgs-<ts>.txt`
-- `!export <N>h` — Export the last N hours of chat from the **export room** and post the file info in the **command room**
-  - Example: `!export 12h` will write a file like `!exportRoom-...-last12h-<ts>.txt`
+- `!export <N>h|d` — Export the last N hours or days of chat from the **export room** and post the file info in the **command room**
+  - Examples: `!export 12h` and `!export 25d`
 - `!export <link> [+|-<N>]` — Export from a message link with optional +/- count
   - Example: `!export https://matrix.to/#/.../$eventId +50` will export 50 messages after the linked message
 - `!caption` or `!captions` `[on|off|status]` — Toggle automatic image-caption replies, set their persistent state, or check it; works in either room

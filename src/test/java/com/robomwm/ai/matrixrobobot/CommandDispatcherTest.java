@@ -35,6 +35,26 @@ class CommandDispatcherTest {
     }
 
     @Test
+    void historyAICommandParsesDayDurationAsHours() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        CommandDispatcher dispatcher = new CommandDispatcher(HttpClient.newHttpClient(), mapper,
+                "https://example.org", "token", COMMAND_ROOM, EXPORT_ROOM, null, new HashMap<>(),
+                null, null, null, new TimezoneService(mapper), null);
+        Method parser = CommandDispatcher.class.getDeclaredMethod("parseHistoryCommandArgs",
+                String.class, String.class, boolean.class);
+        parser.setAccessible(true);
+
+        Object parsed = parser.invoke(dispatcher, "!tldr", "!tldr 25d", true);
+        Field hours = parsed.getClass().getDeclaredField("hours");
+        hours.setAccessible(true);
+        Field maxMessages = parsed.getClass().getDeclaredField("maxMessages");
+        maxMessages.setAccessible(true);
+
+        assertEquals(600, hours.getInt(parsed));
+        assertEquals(-1, maxMessages.getInt(parsed));
+    }
+
+    @Test
     void historyContextUsesEventWindowOnly() {
         Map<String, Object> context = AIService.buildHistoryContext("!room:example.org", "$start", "$end", null);
 
