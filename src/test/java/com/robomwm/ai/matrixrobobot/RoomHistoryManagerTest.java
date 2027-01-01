@@ -9,6 +9,7 @@ import com.sun.net.httpserver.HttpServer;
 
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.ZoneId;
@@ -16,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
@@ -68,6 +70,56 @@ class RoomHistoryManagerTest {
 
             assertEquals(1, result.logs.size());
             assertTrue(result.logs.get(0).contains("recent message"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void countUnreadMessagesFindsReadMarkerAfterMoreThanFiveThousandMessages() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicInteger pagesRead = new AtomicInteger();
+        server.createContext("/_matrix/client/v3/sync", exchange -> {
+            byte[] body = "{\"next_batch\":\"page-0\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.createContext("/_matrix/client/v3/rooms/", exchange -> {
+            String query = exchange.getRequestURI().getRawQuery();
+            int page = Integer.parseInt(query.substring("from=page-".length(), query.indexOf('&')));
+            List<Map<String, Object>> chunk = new ArrayList<>();
+            int messageCount = page <= 50 ? 100 : 99;
+            for (int i = 0; i < messageCount; i++) {
+                chunk.add(Map.of(
+                        "type", "m.room.message",
+                        "event_id", "$message-" + page + "-" + i,
+                        "content", Map.of("msgtype", "m.text")));
+            }
+            if (page == 51) {
+                chunk.add(Map.of(
+                        "type", "m.room.message",
+                        "event_id", "$read",
+                        "content", Map.of("msgtype", "m.text")));
+            }
+            byte[] body = mapper.writeValueAsBytes(Map.of("chunk", chunk, "end", "page-" + (page + 1)));
+            pagesRead.incrementAndGet();
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+
+        try {
+            Path tempDir = Files.createTempDirectory("history-unread-cap-");
+            RoomHistoryManager historyManager = new RoomHistoryManager(
+                    HttpClient.newHttpClient(), mapper,
+                    "http://127.0.0.1:" + server.getAddress().getPort(),
+                    "test-token", tempDir.resolve("matrix-export-room.jsonl"));
+
+            assertEquals(5199, historyManager.countUnreadMessages("!room:example.org", "$read"));
+            assertEquals(52, pagesRead.get());
         } finally {
             server.stop(0);
         }

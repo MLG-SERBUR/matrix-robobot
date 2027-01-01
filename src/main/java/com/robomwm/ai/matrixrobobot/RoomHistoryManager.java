@@ -1408,8 +1408,8 @@ public class RoomHistoryManager {
                     }
                 }
 
-                if (foundLastRead || count > 5000)
-                    break; // Limit search
+                if (foundLastRead)
+                    break;
                 token = root.path("end").asText(null);
             }
 
